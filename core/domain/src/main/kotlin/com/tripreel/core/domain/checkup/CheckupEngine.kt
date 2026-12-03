@@ -222,7 +222,7 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
 
     companion object {
         const val RuleNoRoute = "NO_MEASURED_ROUTE"
-        const val RuleLongDay = "LEG_TOO_LONG"
+        const val RuleLongDay = "DAY_TOO_HEAVY"
         const val RuleDriveHours = "DRIVE_HOURS"
         const val RuleRestRhythm = "REST_RHYTHM"
         const val RuleAltitudeStaging = "ALTITUDE_STAGING"

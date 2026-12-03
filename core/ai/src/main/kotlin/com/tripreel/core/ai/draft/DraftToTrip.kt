@@ -126,11 +126,11 @@ suspend fun convertDraft(
         // 餐饮轻槽位（默认不校验，用户点开可升级为已验证餐馆）
         if (dd.lunch.isNotBlank()) {
             stops += SkeletonStop("d${dd.day}lunch", order++, "午餐：${dd.lunch}", StayType.Restaurant, null, null, false, null, null, null, null,
-                dd.lunchOptions.joinToString("；") { "${it.name}（${it.cuisine}${it.avgPrice?.let { p -> "，人均${p.toInt()}元" } ?: ""}）" }.ifBlank { null })
+                dd.lunchOptions.joinToString("；") { "${it.name}（${it.cuisine}${it.avgPrice?.let { p -> "，人均约${p.toInt()}元（AI估）" } ?: ""}）" }.ifBlank { null })
         }
         if (dd.dinner.isNotBlank()) {
             stops += SkeletonStop("d${dd.day}dinner", order++, "晚餐：${dd.dinner}", StayType.Restaurant, null, null, false, null, null, null, null,
-                dd.dinnerOptions.joinToString("；") { "${it.name}（${it.cuisine}${it.avgPrice?.let { p -> "，人均${p.toInt()}元" } ?: ""}）" }.ifBlank { null })
+                dd.dinnerOptions.joinToString("；") { "${it.name}（${it.cuisine}${it.avgPrice?.let { p -> "，人均约${p.toInt()}元（AI估）" } ?: ""}）" }.ifBlank { null })
         }
         dd.accommodation?.let { acc ->
             if (acc.area.isNotBlank()) {

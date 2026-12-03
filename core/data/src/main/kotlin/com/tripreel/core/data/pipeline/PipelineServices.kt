@@ -18,6 +18,7 @@ import com.tripreel.core.data.repo.TripStore
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.PaceMode
+import com.tripreel.core.model.Provenance
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.WeatherInfo
 import java.time.LocalDate
@@ -64,10 +65,12 @@ class ItineraryDraftService(
       return try {
         val t0 = System.currentTimeMillis()
         onStage("联系模型（长行程要 1-3 分钟；思考型模型更久，可点取消）…")
+        val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid)
+        val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, req.extraPrefs)
         val raw = try {
             llm.completeJson(
-                system = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid),
-                user = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, req.extraPrefs),
+                system = sys,
+                user = usr,
                 onEvent = { ev -> onStage(if (ev.startsWith("已流式")) ev else "模型连接：$ev") },
             )
         } catch (e: LlmException) {
@@ -80,7 +83,22 @@ class ItineraryDraftService(
         val draft = try {
             JSON.decodeFromString<ItineraryDraft>(sanitizeToJson(raw))
         } catch (e: Exception) {
-            return Outcome.Failed("PARSE", "输出不是约定 JSON：${e.message?.take(100)}｜原文开头「${raw.take(160)}」")
+            // ADR-0004 规则3：解析失败自动重试一次（附修复指令回喂），再失败报给用户不硬猜
+            onStage("输出没按约定来，自动重试一次…")
+            val raw2 = try {
+                llm.completeJson(
+                    system = sys,
+                    user = usr + "\n\n【重要】你上一次的输出解析失败：${e.message?.take(120)}。这次只输出符合约定 schema 的纯 JSON，不要解释、不要代码围栏。",
+                    onEvent = { ev -> onStage(if (ev.startsWith("已流式")) ev else "模型连接：$ev") },
+                )
+            } catch (e2: Exception) {
+                return Outcome.Failed("PARSE", "输出不是约定 JSON：${e.message?.take(100)}｜原文开头「${raw.take(160)}」")
+            }
+            try {
+                JSON.decodeFromString<ItineraryDraft>(sanitizeToJson(raw2))
+            } catch (e3: Exception) {
+                return Outcome.Failed("PARSE", "重试后仍解析失败：${e3.message?.take(100)}｜原文开头「${raw2.take(160)}」")
+            }
         }
         if (draft.days.isEmpty()) return Outcome.Failed("PARSE", "草稿没有任何天｜原文开头「${raw.take(160)}」")
 
@@ -145,6 +163,9 @@ class ItineraryDraftService(
                         endMinutes = sk.endMinutes,
                         intro = sk.intro,
                         ticketYuan = sk.ticketYuan,
+                        ticketProvenance = sk.ticketYuan?.let {
+                            Provenance(source = "ai-draft", note = "AI 估价，购票前核实")
+                        },
                         notes = sk.notes,
                     )
                 }

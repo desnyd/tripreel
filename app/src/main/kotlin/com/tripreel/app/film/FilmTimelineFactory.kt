@@ -1,6 +1,7 @@
 package com.tripreel.app.film
 
 import com.tripreel.core.domain.geo.Geo
+import com.tripreel.core.film.CameraGrammar
 import com.tripreel.core.film.FilmDay
 import com.tripreel.core.film.FilmMedia
 import com.tripreel.core.film.FilmStop
@@ -106,7 +107,18 @@ object FilmTimelineFactory {
             d.stops.forEach { dayPill[it.id] = d.index }
             d.legs.forEach { dayPill[it.id] = d.index }
         }
-        val timeline = buildTripTimeline(filmDays, mediaByStop, shortEdgePx, pace = pace)
+        // 30–90s 成片预算（设计树 Q15）：超预算逐条裁媒体重建，直到达标或无可裁。
+        var selection: Map<String, List<FilmMedia>> = mediaByStop
+        var timeline = buildTripTimeline(filmDays, selection, shortEdgePx, pace = pace)
+        while (timeline.totalMs > BUDGET_MS) {
+            val victim = pickTrimCandidate(selection) ?: break
+            selection = selection
+                .mapValues { (stopId, list) -> if (stopId == victim.first) list.dropLast(1) else list }
+                .filterValues { it.isNotEmpty() }
+            used--
+            skippedMedia++
+            timeline = buildTripTimeline(filmDays, selection, shortEdgePx, pace = pace)
+        }
         return Prepared(
             timeline, mediaUris, dayPill, skipped, used, skippedMedia,
             tripName = agg.trip.name,
@@ -114,6 +126,23 @@ object FilmTimelineFactory {
                 .filter { it.isNotBlank() }.joinToString(" → ").ifBlank { null },
         )
     }
+
+    /** 预算裁剪候选：优先从媒体最多的站丢最后一条（优先级最低）；全是单条则丢展示时长最长者。 */
+    private fun pickTrimCandidate(sel: Map<String, List<FilmMedia>>): Pair<String, String>? {
+        val multi = sel.entries.filter { it.value.size >= 2 }
+        if (multi.isNotEmpty()) {
+            val e = multi.maxByOrNull { it.value.size }!!
+            return e.key to e.value.last().id
+        }
+        val single = sel.entries.filter { it.value.size == 1 }
+            .maxByOrNull { showcaseMs(it.value.first()) } ?: return null
+        return single.key to single.value.first().id
+    }
+
+    private fun showcaseMs(m: FilmMedia): Long =
+        if (m.kind == MediaKind.Video) CameraGrammar.videoShowcaseMs(m.durationMs) else CameraGrammar.IMAGE_MS
+
+    private const val BUDGET_MS = 90_000L
 
     private inline fun <T> T.take(predicate: (T) -> Boolean): T? = if (predicate(this)) this else null
 }

@@ -175,7 +175,7 @@ data class PackingItem(
 @Serializable
 data class CheckupFinding(
     val level: CheckupLevel,
-    /** 规则 id，如 LEG_TOO_LONG / REST_RHYTHM / ALTITUDE_STAGING / HOLIDAY_CHECK。 */
+    /** 规则 id，如 DAY_TOO_HEAVY / REST_RHYTHM / ALTITUDE_STAGING / HOLIDAY_CHECK。 */
     val rule: String,
     val message: String,
     val dayId: String? = null,

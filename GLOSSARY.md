@@ -10,7 +10,7 @@
 | **Day 天** | Trip 内按日期切分的单元 | 携带天气快照（带 Provenance） |
 | **Stop 停留点** | 一段时间内在一个位置的连续活动 | 必须过 POI 校验才算"实"（verified） |
 | **Leg 路段** | 相邻 Stop 之间的一次位移 | 影片"载具沿路线行进"的主体 |
-| **Route 路线** | Leg 的几何+里程+时长 | source = Planned / Gps / StraightLine；直线禁止落库 |
+| **Route 路线** | Leg 的几何+里程+时长 | source = Planned / Gps / StraightLine；直线允许落库但必须带 Provenance，UI/导出必须标「约」，禁止伪装实测 |
 | **Pace 节奏** | Leisure 休闲 / Normal 正常 / Blitz 特种兵 | 继承旧项目产品规则 |
 | **POI 校验** | 高德搜索确认存在并回填坐标/POI id | AI 起草后的硬闸（ADR-0004） |
 | **抄作业导入** | 粘贴小红书/点评文本或截图 → AI 提取 POI → 校验 → 勾选成程 | 不做爬虫 |
@@ -30,10 +30,10 @@
 | **轨迹 Track** | 外部导入的 GPX 真实路径 | App 内录制 v1.5 |
 | **载具 Vehicle** | 路段动画图标 | 行程标注优先；无标注按速度分档（>250km/h≈飞机、150–250≈高铁） |
 | **影片 Film** | 地图镜头+路线+载具+字幕沿时间线合成的短视频 | 9:16 默认，1080p/30fps，30–90s，无水印 |
-| **虚拟时钟 Virtual Clock** | buildTimeline() 纯函数：cameraAt(t)/vehicleAt(t)/traveledAt(t) | 预览与导出逐帧一致、永不掉帧（ADR-0003） |
+| **虚拟时钟 Virtual Clock** | buildTimeline() 纯函数：cameraAt(t)/vehicleAt(t)/traveledAt(t) | 逻辑时间不漂移：预览与导出同一时间轴；真机渲染跟不上时跳帧不慢放（ADR-0003） |
 | **镜头语法 Shot Grammar** | 镜头时长常量与运镜定律的总称 | Travel-Story 全盘采纳，主题可换、物理不动（ADR-0003） |
 | **字幕 Caption** | 挂在媒体/卡片上的文字层 | 预览=导出同一渲染器，描边防压缩 |
-| **主题 Theme** | 影片视觉皮肤（纸感/暗色霓虹） | 只换素材色板，不换运镜 |
+| **主题 Theme** | 影片视觉皮肤（纸感/暗色霓虹） | 只换素材色板，不换运镜；v1 仅纸感，暗色霓虹押后 v1.5（需暗色瓦片源，ADR-0002） |
 
 ## 系统域
 

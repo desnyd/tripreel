@@ -80,6 +80,8 @@ object RoadbookExporter {
                     sb.append("</span>")
                 }
                 sb.append(escape(s.name))
+                // ADR-0004 规则2：未校验站可进路书（用户手填合法），但必须显式标待定位
+                if (!s.verified) sb.append(" <small style=\"color:#b4552d\">⚠️待定位</small>")
                 val pid = s.amapPoiId
                 val c = s.coord
                 if (pid != null && c != null) {

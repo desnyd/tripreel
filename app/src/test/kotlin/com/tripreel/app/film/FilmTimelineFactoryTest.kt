@@ -94,4 +94,38 @@ class FilmTimelineFactoryTest {
         val p = FilmTimelineFactory.prepare(agg(emptyList()), emptyList(), 1080)!!
         assertEquals("上海 → 大理", p.tripSub)
     }
+
+    @Test
+    fun `预算钳制 超长素材裁到90s内`() {
+        // 3 天 × 2 站 × 3 条 15s 视频：不钳制约 250s+，必须裁进 90s 预算
+        val days = (1..3).map { Day(id = "tb-d$it", tripId = "tb", index = it, city = "大理") }
+        val stops = days.flatMap { d ->
+            (1..2).map { i ->
+                Stop(
+                    id = "${d.id}-s$i", dayId = d.id, order = i, name = "站${d.index}-$i",
+                    type = StayType.Attraction,
+                    coord = LatLng(25.60 + d.index * 0.05 + i * 0.02, 100.20 + i * 0.03),
+                    verified = true,
+                )
+            }
+        }
+        val media = stops.flatMap { s ->
+            (1..3).map { n ->
+                MediaRef(
+                    id = "${s.id}-m$n", uri = "content://m/${s.id}-m$n", kind = MediaKind.Video,
+                    stopId = s.id, takenAt = n * 100L, durationMs = 15_000L,
+                )
+            }
+        }
+        val p = FilmTimelineFactory.prepare(
+            TripAggregate(
+                trip = Trip(id = "tb", name = "预算测试", days = 3),
+                days = days, stops = stops, legs = emptyList(),
+            ),
+            media, 1080,
+        )!!
+        assertTrue("totalMs=${p.timeline.totalMs} 应 ≤90000", p.timeline.totalMs <= 90_000L)
+        assertTrue("应裁掉素材", p.skippedMedia > 0)
+        assertTrue("usedMedia 应小于全量 18", p.usedMedia < 18)
+    }
 }

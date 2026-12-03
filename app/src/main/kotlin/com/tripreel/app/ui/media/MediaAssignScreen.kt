@@ -305,9 +305,10 @@ fun MediaAssignScreen(
                                 }.padding(vertical = 10.dp),
                         )
                     }
-                    items(stops.filter { it.coord != null }) { s ->
+                    items(stops) { s ->
                         Text(
-                            s.name,
+                            // 无坐标站也可手动挂（QA 要求）：影片拍摄时该站会被跳过，但归类不丢
+                            if (s.coord == null) "${s.name}（未定位）" else s.name,
                             modifier = Modifier.fillMaxWidth()
                                 .clickable {
                                     scope.launch {
