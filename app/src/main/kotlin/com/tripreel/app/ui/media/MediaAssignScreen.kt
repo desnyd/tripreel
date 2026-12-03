@@ -1,0 +1,362 @@
+package com.tripreel.app.ui.media
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.tripreel.core.ai.generateCaption
+import com.tripreel.app.media.DevicePhotoScanner
+import com.tripreel.core.domain.media.AutoPick
+import com.tripreel.core.domain.media.AutoPickStop
+import com.tripreel.core.domain.media.MatchCandidate
+import com.tripreel.core.domain.media.MatchStop
+import com.tripreel.core.domain.media.MediaMatcher
+import com.tripreel.core.media.MediaProbe
+import com.tripreel.core.model.MediaKind
+import com.tripreel.core.model.MediaMatchMethod
+import com.tripreel.core.model.MediaRef
+import com.tripreel.core.model.Stop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.util.Base64
+import com.tripreel.app.di.AppContainer
+import com.tripreel.app.di.AiFeature
+import com.tripreel.app.film.encodeScaledBase64
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MediaAssignScreen(
+    tripId: String,
+    container: AppContainer,
+    onBack: () -> Unit,
+    onOpenFilm: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var reloadKey by remember { mutableStateOf(0) }
+    var stops by remember { mutableStateOf<List<Stop>>(emptyList()) }
+    var stopNameById by remember { mutableStateOf(emptyMap<String, String>()) }
+    val media by container.repo.watchMedia(tripId).collectAsState(initial = emptyList())
+    var busy by remember { mutableStateOf<String?>(null) }
+    var aiCaptions by remember { mutableStateOf(true) }
+    var moveTarget by remember { mutableStateOf<MediaRef?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        container.repo.loadAggregate(tripId)?.let { a ->
+            stops = a.stops.sortedWith(compareBy({ it.dayId }, { it.order }))
+            stopNameById = a.stops.associate { it.id to it.name }
+        }
+    }
+
+    suspend fun runCaptions(photos: List<MediaRef>) {
+        val llm = container.provider(AiFeature.CAPTION) ?: return
+        photos.forEachIndexed { i, m ->
+            busy = "AI 配文 ${i + 1}/${photos.size}…"
+            val b64 = withContext(Dispatchers.IO) {
+                encodeScaledBase64(container.appCtx, m.uri, 640)
+            } ?: return@forEachIndexed
+            val stopName = stopNameById[m.stopId ?: ""]
+            val caption = runCatching {
+                withContext(Dispatchers.IO) { generateCaption(llm, stopName, b64) }
+            }.getOrNull()?.caption
+            if (!caption.isNullOrBlank()) container.repo.updateMediaCaption(tripId, m, caption)
+        }
+    }
+
+    // 重点特色：按行程日期扫本机相册，每个缺照站点自动挑一张代表照（坐标命中优先，无坐标按日补给）
+    suspend fun doAutoPick() {
+        val a = container.repo.loadAggregate(tripId) ?: return
+        val zone = java.time.ZoneId.systemDefault()
+        val dayDates: Map<Int, java.time.LocalDate> = a.days.mapNotNull { d ->
+            val s = d.date ?: a.trip.startDate?.let { st ->
+                runCatching { java.time.LocalDate.parse(st).plusDays(d.index - 1L).toString() }.getOrNull()
+            }
+            s?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }?.let { d.index to it }
+        }.toMap()
+        if (dayDates.isEmpty()) {
+            busy = "先在编辑器「设出发日期」（或给天排日期），才能按日期扫相册"
+            return
+        }
+        val lo = dayDates.values.min(); val hi = dayDates.values.max()
+        busy = "扫描相册 $lo ~ $hi …"
+        val candidates = DevicePhotoScanner.scan(
+            container.appCtx,
+            lo.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+            hi.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli(),
+        )
+        if (candidates.isEmpty()) {
+            busy = "该日期段相册里没有照片（或相册权限未生效）"
+            return
+        }
+        val dayIndexByDayId = a.days.associate { it.id to it.index }
+        val haveMedia = media.mapNotNull { it.stopId }.toSet()
+        val autoStops = stops
+            .filter { it.coord != null && it.id !in haveMedia }
+            .map { AutoPickStop(it.id, it.name, it.coord!!, dayIndexByDayId[it.dayId] ?: 0) }
+        if (autoStops.isEmpty()) {
+            busy = "有坐标的站点都已经挂上照片了"
+            return
+        }
+        val dayRanges = dayDates.mapValues { (_, d) ->
+            d.atStartOfDay(zone).toInstant().toEpochMilli() to d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        val picks = AutoPick.pickByStop(candidates, autoStops, dayRanges)
+        if (picks.isEmpty()) {
+            busy = "没挑到照片：相册里这些照片的日期/位置对不上站点"
+            return
+        }
+        val refs = picks.entries.sortedBy { it.value.takenAtMs ?: 0L }.mapIndexed { i, (sid, c) ->
+            MediaRef(
+                id = "md-$tripId-auto-${System.currentTimeMillis()}-$i",
+                uri = c.uri,
+                kind = c.kind,
+                stopId = sid,
+                takenAt = c.takenAtMs,
+                exifCoord = c.coord,
+                matchMethod = MediaMatchMethod.ExifCluster,
+                durationMs = c.durationMs,
+            )
+        }
+        container.repo.importMedia(tripId, refs)
+        reloadKey++
+        if (aiCaptions) runCaptions(refs.filter { it.kind == MediaKind.Photo })
+        busy = "已自动挑好 ${refs.size} 站代表照，可继续手动补充或去生成影片"
+        reloadKey++
+    }
+
+    val autoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        if (grants.values.any { it }) scope.launch { doAutoPick() }
+        else busy = "未获得相册权限：可在系统设置里开启后重试"
+    }
+    fun requestAutoPick() {
+        val perms = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val missing = perms.any {
+            androidx.core.content.ContextCompat.checkSelfPermission(container.appCtx, it) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) autoLauncher.launch(perms) else scope.launch { doAutoPick() }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            scope.launch {
+                busy = "导入中…"
+                val probe = MediaProbe(container.appCtx)
+                val matchStops = stops.filter { it.coord != null }.map {
+                    MatchStop(it.id, it.coord!!, it.dayId.substringAfterLast("-d").toIntOrNull() ?: 0, it.startMinutes, it.endMinutes)
+                }
+                val imported = ArrayList<MediaRef>()
+                uris.forEachIndexed { idx, uri ->
+                    runCatching {
+                        container.appCtx.contentResolver.takePersistableUriPermission(
+                            uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    val kind = guessKind(container, uri)
+                    val p = probe.probe(uri, kind)
+                    val cand = MatchCandidate(uri.toString(), p.exifCoord, p.takenAtEpochMs?.let { MediaProbe.minutesOfDay(it) })
+                    val res = MediaMatcher.match(cand, matchStops)
+                    imported += probe.toMediaRef(
+                        id = "md-$tripId-${System.currentTimeMillis()}-$idx",
+                        tripId = tripId,
+                        uri = uri.toString(),
+                        kind = kind,
+                        stopId = res.stopId,
+                        method = if (res.stopId != null) MediaMatchMethod.ExifCluster else MediaMatchMethod.Manual,
+                    )
+                }
+                container.repo.importMedia(tripId, imported)
+                busy = null
+                reloadKey++
+                if (aiCaptions) runCaptions(imported.filter { it.kind == MediaKind.Photo })
+                busy = null
+                reloadKey++
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("行后媒体") },
+                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = { Button(onClick = onOpenFilm) { Text("生成影片") } },
+            )
+        },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { picker.launch(arrayOf("image/*", "video/*")) }) {
+                    Text("选择照片/视频")
+                }
+                Spacer(Modifier.width(12.dp))
+                OutlinedButton(onClick = { requestAutoPick() }) {
+                    Text("自动挑照片")
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = aiCaptions, onCheckedChange = { aiCaptions = it })
+                Spacer(Modifier.width(8.dp))
+                Text("AI 视觉配文", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                "EXIF 能读就自动吸附到站点；读不到的进未归类池，可手动指定——两者都支持。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            busy?.let {
+                Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 6.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            val grouped = media.filter { it.stopId != null }.groupBy { it.stopId }
+            val unassigned = media.filter { it.stopId == null }
+            LazyColumn(Modifier.fillMaxSize()) {
+                grouped.entries.sortedBy { it.key ?: "" }.forEach { (sid, list) ->
+                    item(key = "h-$sid") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(stopNameById[sid] ?: sid ?: "站点", style = MaterialTheme.typography.titleSmall)
+                            Text("${list.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        HorizontalDivider()
+                    }
+                    items(list, key = { it.id }) { m -> MediaRow(m, stopNameById) { moveTarget = m } }
+                }
+                if (unassigned.isNotEmpty()) {
+                    item(key = "h-un") {
+                        Text(
+                            "未归类池 ${unassigned.size}（不会进影片）",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    items(unassigned, key = { it.id }) { m -> MediaRow(m, stopNameById) { moveTarget = m } }
+                }
+                if (media.isEmpty()) {
+                    item {
+                        Text(
+                            "还没有媒体。导入照片后系统会按 EXIF 位置+时间自动吸附；" +
+                                "没有 EXIF 信息（比如截图、他人转发）也能导入并手动挂到站点。",
+                            modifier = Modifier.padding(top = 24.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    moveTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { moveTarget = null },
+            title = { Text("挂到哪个站点？") },
+            text = {
+                LazyColumn {
+                    item {
+                        Text(
+                            "保持未归类",
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        container.repo.assignMedia(tripId, m, null, MediaMatchMethod.Manual)
+                                        moveTarget = null
+                                    }
+                                }.padding(vertical = 10.dp),
+                        )
+                    }
+                    items(stops.filter { it.coord != null }) { s ->
+                        Text(
+                            s.name,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        container.repo.assignMedia(tripId, m, s.id, MediaMatchMethod.Manual)
+                                        moveTarget = null
+                                    }
+                                }.padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { OutlinedButton(onClick = { moveTarget = null }) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun MediaRow(m: MediaRef, stopNameById: Map<String, String>, onMove: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onMove).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (m.kind == MediaKind.Video) "🎬" else "🖼️")
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                m.aiCaption ?: lastSegment(m.uri),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            val meta = buildString {
+                if (m.matchMethod == MediaMatchMethod.ExifCluster) append("EXIF吸附 ")
+                val dMs = m.durationMs
+                if (dMs != null) append("· ${(dMs / 1000).toInt()}s ")
+                if (m.takenAt == null) append("· 无拍摄时间")
+            }
+            if (meta.isNotBlank()) {
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        AssistChip(onClick = onMove, label = { Text("移动") })
+    }
+}
+
+private fun lastSegment(uri: String): String = uri.substringAfterLast('/').substringAfterLast('%')
+
+private fun guessKind(container: AppContainer, uri: Uri): MediaKind {
+    val mime = container.appCtx.contentResolver.getType(uri)
+    return if (mime?.startsWith("video") == true) MediaKind.Video else MediaKind.Photo
+}

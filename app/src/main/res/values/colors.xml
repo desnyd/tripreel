@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 纪录片纸感默认主题（Q22）：纸 #F6F1E4 -->
+    <color name="ic_launcher_bg">#F6F1E4</color>
+</resources>

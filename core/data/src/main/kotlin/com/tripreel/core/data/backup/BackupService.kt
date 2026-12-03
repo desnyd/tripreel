@@ -1,0 +1,129 @@
+package com.tripreel.core.data.backup
+
+import com.tripreel.core.data.repo.Expense
+import com.tripreel.core.data.repo.Payment
+import com.tripreel.core.data.repo.TripAggregate
+import com.tripreel.core.data.repo.TripRepository
+import com.tripreel.core.model.Day
+import com.tripreel.core.model.Leg
+import com.tripreel.core.model.MediaRef
+import com.tripreel.core.model.PackingItem
+import com.tripreel.core.model.Stop
+import com.tripreel.core.model.Trip
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * 行程备份/恢复（本地优先的数据安全垫）：单文件 JSON，含全部行程数据。
+ * 媒体只存 URI 引用——SAF 持久权限不跨设备，换机恢复后照片需重新挂接（UI 需说明）。
+ */
+
+@Serializable
+data class TripBundle(
+    val trip: Trip,
+    val days: List<Day>,
+    val stops: List<Stop>,
+    val legs: List<Leg>,
+    val media: List<MediaRef> = emptyList(),
+    val packing: List<PackingItem> = emptyList(),
+    val expenses: List<Expense> = emptyList(),
+    val payments: List<Payment> = emptyList(),
+)
+
+@Serializable
+data class BackupFile(
+    val format: String = FORMAT,
+    val version: Int = 1,
+    val exportedAt: String,
+    val trips: List<TripBundle>,
+) {
+    companion object {
+        const val FORMAT = "tripreel-backup"
+    }
+}
+
+data class ImportResult(val imported: Int, val error: String? = null)
+
+internal val BACKUP_JSON = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+class BackupService(private val repo: TripRepository) {
+
+    suspend fun exportAll(): String {
+        val trips = repo.watchTrips().first()
+        val bundles = trips.mapNotNull { t ->
+            val agg = repo.loadAggregate(t.id) ?: return@mapNotNull null
+            TripBundle(
+                trip = agg.trip,
+                days = agg.days,
+                stops = agg.stops,
+                legs = agg.legs,
+                media = repo.watchMedia(t.id).first(),
+                packing = repo.watchPacking(t.id).first(),
+                expenses = repo.watchExpenses(t.id).first(),
+                payments = repo.watchPayments(t.id).first(),
+            )
+        }
+        return BACKUP_JSON.encodeToString(
+            BackupFile.serializer(),
+            BackupFile(exportedAt = java.time.LocalDateTime.now().toString(), trips = bundles),
+        )
+    }
+
+    /** 恢复 = 全部按新 ID 入库（同文件重复导入产生副本，不覆盖现有行程——宁多勿丢）。 */
+    suspend fun import(json: String): ImportResult {
+        val file = runCatching { BACKUP_JSON.decodeFromString(BackupFile.serializer(), json) }
+            .getOrElse { return ImportResult(0, "无法解析备份文件：${it.message?.take(80)}") }
+        if (file.format != BackupFile.FORMAT) return ImportResult(0, "不是 tripreel 备份文件（format=${file.format}）")
+        if (file.trips.isEmpty()) return ImportResult(0, "备份文件里没有行程")
+        var ok = 0
+        var failed = 0
+        for (b in file.trips) {
+            val newTripId = "t" + System.currentTimeMillis() + "-" + ok
+            val remapped = remapBundle(b, newTripId)
+            // 单个行程入库失败不拖垮整包恢复（宁多勿丢，坏包跳过并计数）
+            val saved = runCatching {
+                repo.saveAggregate(
+                    TripAggregate(remapped.trip, remapped.days, remapped.stops, remapped.legs),
+                )
+                if (remapped.media.isNotEmpty()) repo.importMedia(newTripId, remapped.media)
+                if (remapped.packing.isNotEmpty()) repo.replacePacking(newTripId, remapped.packing)
+                if (remapped.expenses.isNotEmpty()) repo.replaceExpenses(newTripId, remapped.expenses)
+                if (remapped.payments.isNotEmpty()) repo.replacePayments(newTripId, remapped.payments)
+            }.isSuccess
+            if (saved) ok++ else failed++
+        }
+        return ImportResult(ok, if (failed > 0) "恢复 $ok 个行程，$failed 个失败（文件可能部分损坏）" else null)
+    }
+}
+
+/** 纯函数：整包换发新 ID 并重写全部引用（dayId/stopId/legId/端点/media.stopId/packing.tripId）。 */
+fun remapBundle(b: TripBundle, newTripId: String): TripBundle {
+    val dayMap = b.days.withIndex().associate { (i, d) -> d.id to "$newTripId-d${d.index}-${i}" }
+    val stopMap = b.stops.withIndex().associate { (i, s) -> s.id to "$newTripId-s$i" }
+    val legMap = b.legs.withIndex().associate { (i, l) -> l.id to "leg-$newTripId-$i" }
+    return TripBundle(
+        trip = b.trip.copy(id = newTripId),
+        days = b.days.map { it.copy(id = dayMap[it.id] ?: it.id, tripId = newTripId) },
+        stops = b.stops.map { it.copy(id = stopMap[it.id] ?: it.id, dayId = dayMap[it.dayId] ?: it.dayId) },
+        legs = b.legs.map {
+            it.copy(
+                id = legMap[it.id] ?: it.id,
+                fromStopId = stopMap[it.fromStopId] ?: it.fromStopId,
+                toStopId = stopMap[it.toStopId] ?: it.toStopId,
+            )
+        },
+        media = b.media.mapIndexed { i, m ->
+            m.copy(id = "md-$newTripId-$i", stopId = m.stopId?.let { stopMap[it] })
+        },
+        packing = b.packing.mapIndexed { i, p -> p.copy(id = "pk-$newTripId-$i", tripId = newTripId) },
+        expenses = b.expenses.mapIndexed { i, e ->
+            val remappedStop = e.stopId.takeIf { it.isNotEmpty() }?.let { stopMap[it] }.orEmpty()
+            e.copy(id = "ex-$newTripId-$i", tripId = newTripId, stopId = remappedStop)
+        },
+        payments = b.payments.mapIndexed { i, p -> p.copy(id = "pm-$newTripId-$i", tripId = newTripId) },
+    )
+}
