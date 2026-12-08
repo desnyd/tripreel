@@ -127,15 +127,18 @@ object FilmTimelineFactory {
         )
     }
 
-    /** 预算裁剪候选：优先从媒体最多的站丢最后一条（优先级最低）；全是单条则丢展示时长最长者。 */
+    /** 预算裁剪候选：优先从媒体最多的站丢最后一条（优先级最低）；全是单条则丢展示时长最长者。
+     *  并列按 stopId 除歧（maxByOrNull 取首个=HashMap 迭代序不定，同输入必须同输出）。 */
     private fun pickTrimCandidate(sel: Map<String, List<FilmMedia>>): Pair<String, String>? {
         val multi = sel.entries.filter { it.value.size >= 2 }
         if (multi.isNotEmpty()) {
-            val e = multi.maxByOrNull { it.value.size }!!
+            val e = multi.sortedWith(compareByDescending<Map.Entry<String, List<FilmMedia>>> { it.value.size }
+                .thenBy { it.key }).first()
             return e.key to e.value.last().id
         }
         val single = sel.entries.filter { it.value.size == 1 }
-            .maxByOrNull { showcaseMs(it.value.first()) } ?: return null
+            .sortedWith(compareByDescending<Map.Entry<String, List<FilmMedia>>> { showcaseMs(it.value.first()) }
+                .thenBy { it.key }).firstOrNull() ?: return null
         return single.key to single.value.first().id
     }
 

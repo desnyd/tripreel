@@ -249,16 +249,31 @@ class FilmEngine(private val activity: Activity) {
             // 抓帧慢 = 导出慢（自然背压），不跳帧、不慢放，无需墙钟节拍。
             var i = 0
             var nullFrames = 0
+            // P2-1 静态场景背景复用：相机+已走线+载具位姿全等 → 地图画面与上一帧逐像素相同，
+            // 跳过 GL 捕获直接复用底图（展示场景相机锁死 ~2.6s=78 帧，全片大头在这里省）
+            var bgKey: Any? = null
+            var bgBmp: Bitmap? = null
+            var bgVpt: PointF? = null
             while (true) {
                 stage.checkMainError()
                 val tMs = (i * 1000L / params.fps)
                 val cam = tl.cameraAt(tMs)
                 val veh = tl.vehicleAt(tMs)
                 val traveled = tl.traveledPathAt(tMs)
+                val vehPos = veh.pos.takeIf { veh.visible }
+                val frameKey = listOf(
+                    cam.center.lat, cam.center.lng, cam.zoom, cam.pitch,
+                    traveled.size, traveled.lastOrNull(), vehPos?.lat, vehPos?.lng,
+                )
                 var mapBmp: Bitmap? = null
                 var vpt: PointF? = null
-                stage.renderFrame(cam.center, cam.zoom, cam.pitch, traveled, veh.pos.takeIf { veh.visible }) { bmp, pt ->
-                    mapBmp = bmp; vpt = pt
+                if (frameKey == bgKey && bgBmp != null) {
+                    mapBmp = bgBmp; vpt = bgVpt
+                } else {
+                    stage.renderFrame(cam.center, cam.zoom, cam.pitch, traveled, vehPos) { bmp, pt ->
+                        mapBmp = bmp; vpt = pt
+                    }
+                    if (mapBmp != null) { bgKey = frameKey; bgBmp = mapBmp; bgVpt = vpt }
                 }
                 val overlay = buildOverlayFrame(params, tMs, vpt, veh.visible, veh.headingDeg, media)
                 val bmp = mapBmp
