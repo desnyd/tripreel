@@ -58,6 +58,16 @@ interface TripDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLeg(leg: LegEntity)
 
+    // P1-2 定向写：编辑/新增单站不再全删重插整个行程（replaceTripChildren 保留给拖拽重排/删天/导入）
+    @Update
+    suspend fun updateStops(stops: List<StopEntity>)
+
+    @Update
+    suspend fun updateDays(days: List<DayEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStop(stop: StopEntity)
+
     @Transaction
     suspend fun replaceTripChildren(tripId: String, days: List<DayEntity>, stops: List<StopEntity>, legs: List<LegEntity>) {
         deleteDays(tripId)
@@ -95,6 +105,10 @@ interface MediaDao {
 
     @Query("SELECT COUNT(*) FROM media WHERE uri = :uri")
     suspend fun countByUri(uri: String): Int
+
+    /** P2-2：导入去重一次 IN 查询，替代逐条 COUNT。 */
+    @Query("SELECT uri FROM media WHERE uri IN (:uris)")
+    suspend fun existingUris(uris: List<String>): List<String>
 }
 
 @Dao

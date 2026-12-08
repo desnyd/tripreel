@@ -8,13 +8,15 @@ import android.view.Surface
 import java.io.File
 
 /**
- * H.264 编码器（Surface 输入）+ MP4 muxer。
+ * H.264/H.265 编码器（Surface 输入）+ MP4 muxer。
  * 参数对齐 Travel-Story WebCodecs 路：约 16Mbps @1080p 级按面积缩放、2s 关键帧、faststart。
  *
- * 时间戳说明：Android Surface 输入通道的 pts 由系统按送帧墙钟打戳，
- * 因此导出按 **实时节奏** 推进（每 1/fps 秒送一帧，调用方负责节拍）——
- * 与 MediaRecorder 路线同理；虚拟时钟保证的是逻辑确定性（镜头内容），
- * 节拍抖动 ±1 帧内可接受。若日后要逐帧 pts 控制，切 ByteBuffer + I420 手工喂。
+ * 时间戳（P0-1 合成 pts）：Surface 通道的输入戳由系统按送帧墙钟打、公开 API 拿不到
+ * 控制权，这里在 **输出侧重写**——每个输出样本 pts 改写为 writtenSamples × 1e6/fps。
+ * 前提成立：本编码器无 B 帧（输出顺序=输入顺序、一帧一一对应），调用方保证
+ * **每帧必送不跳帧**（输入戳恒增不会被丢），于是成片时长恒 = 帧数/fps，
+ * 与抓帧快慢无关：抓帧慢=导出慢（自然背压），不再跳帧、不再慢放、不再需要墙钟节拍。
+ * 真机验收不过就回滚本文件 + FilmEngine 帧循环（两文件）。
  */
 class FilmEncoder(
     private val width: Int,
@@ -33,6 +35,9 @@ class FilmEncoder(
     private var trackIndex = -1
     private var muxerStarted = false
     private val bufferInfo = MediaCodec.BufferInfo()
+    /** P0-1：已写样本计数，输出 pts 重写为 writtenSamples × frameUs（合成戳，不取墙钟）。 */
+    private var writtenSamples = 0L
+    private val frameUs = 1_000_000L / fps
 
     init {
         check(width % 2 == 0 && height % 2 == 0) { "编码尺寸必须为偶数" }
@@ -87,6 +92,9 @@ class FilmEncoder(
                 idx >= 0 -> {
                     if (muxerStarted) {
                         if (bufferInfo.size > 0) {
+                            // P0-1 合成 pts：无 B 帧一一对应，按输出序号重写时间戳
+                            bufferInfo.presentationTimeUs = writtenSamples * frameUs
+                            writtenSamples++
                             muxer.writeSampleData(trackIndex, codec.getOutputBuffer(idx)!!, bufferInfo)
                         }
                         codec.releaseOutputBuffer(idx, false)

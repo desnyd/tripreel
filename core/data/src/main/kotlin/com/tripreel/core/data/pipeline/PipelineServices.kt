@@ -249,10 +249,12 @@ class WeatherService(
     suspend fun refresh(tripId: String): Int {
         val agg = store.loadAggregate(tripId) ?: return 0
         var patched = 0
+        // P1-3 同城去重：5 天同城从 5 次请求降到 1 次（跨次调用另有 P0-2 缓存兜底）
+        val memo = HashMap<String, List<com.tripreel.core.amap.WeatherDaily>?>()
         val newDays = agg.days.map { d ->
             val city = d.city ?: agg.trip.destination ?: return@map d
             if (d.date == null) return@map d
-            val daily = runCatching { amap.forecast(city) }.getOrNull()
+            val daily = memo.getOrPut(city) { runCatching { amap.forecast(city) }.getOrNull() }
                 ?.firstOrNull { it.date == d.date } ?: return@map d
             patched++
             d.copy(weather = WeatherInfo(daily.dayWeather, daily.tempLowC, daily.tempHighC, com.tripreel.core.model.Provenance("amap-v3-weather", queriedAt = today())))

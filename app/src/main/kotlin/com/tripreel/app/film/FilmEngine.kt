@@ -219,17 +219,12 @@ class FilmEngine(private val activity: Activity) {
         val media = MediaFrames(activity)
         try {
             val total = tl.frameCount(params.fps)
-            val frameNs = 1_000_000_000L / params.fps
-            val start = System.nanoTime()
-            // 虚拟时钟咬合墙钟：编码器按送帧墙钟打 pts，抓帧慢于 1/fps 时必须跳帧，
-            // 否则成片被拉成慢动作（宁掉帧、不慢放）。末帧必抓。
+            // P0-1 合成 pts（FilmEncoder 输出侧重写）：成片时长恒 = 帧数/fps。
+            // 抓帧慢 = 导出慢（自然背压），不跳帧、不慢放，无需墙钟节拍。
             var i = 0
             var nullFrames = 0
             while (true) {
                 stage.checkMainError()
-                val wallMs = (System.nanoTime() - start) / 1_000_000
-                val wallFrame = (wallMs * params.fps / 1000).toInt().coerceAtMost(total - 1)
-                if (wallFrame > i) i = wallFrame
                 val tMs = (i * 1000L / params.fps)
                 val cam = tl.cameraAt(tMs)
                 val veh = tl.vehicleAt(tMs)
@@ -261,8 +256,7 @@ class FilmEngine(private val activity: Activity) {
                 }
                 onProgress((i + 1) / total.toFloat())
                 if (i >= total - 1) break
-                val sleepMs = ((start + (i + 1) * frameNs) - System.nanoTime()) / 1_000_000
-                if (sleepMs > 1) kotlinx.coroutines.delay(sleepMs)
+                i++
             }
         } finally {
             media.close()

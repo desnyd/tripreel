@@ -427,16 +427,15 @@ fun EditorScreen(
                             val last = cur.days.maxByOrNull { it.index }
                             val idx = (last?.index ?: 0) + 1
                             val nextDate = last?.date?.let { runCatching { java.time.LocalDate.parse(it).plusDays(1).toString() }.getOrNull() }
-                            container.repo.saveAggregate(
-                                cur.copy(
-                                    trip = cur.trip.copy(days = idx),
-                                    days = cur.days + com.tripreel.core.model.Day(
-                                        id = "$tripId-d$idx-${System.currentTimeMillis() % 1000}",
-                                        tripId = tripId,
-                                        index = idx,
-                                        date = nextDate,
-                                        city = last?.city,
-                                    ),
+                            // P1-2 定向写：＋一天只写 trip 计数 + 新 day 一行
+                            container.repo.appendDay(
+                                cur.trip.copy(days = idx),
+                                com.tripreel.core.model.Day(
+                                    id = "$tripId-d$idx-${System.currentTimeMillis() % 1000}",
+                                    tripId = tripId,
+                                    index = idx,
+                                    date = nextDate,
+                                    city = last?.city,
                                 ),
                             )
                             status = "已加 Day $idx${nextDate?.let { "（$it）" } ?: ""}"
@@ -506,11 +505,10 @@ fun EditorScreen(
                             .atZone(java.time.ZoneOffset.UTC).toLocalDate()
                         scope.launch {
                             val cur = container.repo.loadAggregate(tripId) ?: return@launch
-                            container.repo.saveAggregate(
-                                cur.copy(
-                                    trip = cur.trip.copy(startDate = start.toString()),
-                                    days = cur.days.map { d -> d.copy(date = start.plusDays((d.index - 1).toLong()).toString()) },
-                                ),
+                            // P1-2 定向更新：只写 trip 一行 + days 若干行
+                            container.repo.setStartDate(
+                                cur.trip.copy(startDate = start.toString()),
+                                cur.days.map { d -> d.copy(date = start.plusDays((d.index - 1).toLong()).toString()) },
                             )
                             if (container.amapConfigured()) {
                                 status = "出发日期已设为 $start，正在回填天气…"
@@ -684,15 +682,15 @@ private suspend fun saveStop(
     repo: TripRepository, tripId: String, stop: Stop,
     name: String, type: StayType, start: Int?, end: Int?, ticket: Double?, notes: String?,
 ) {
-    val agg = repo.loadAggregate(tripId) ?: return
-    val updated = agg.stops.map {
-        if (it.id == stop.id) it.copy(
+    // P1-2 定向更新：编辑一站只写 stops 一行
+    repo.updateStop(
+        tripId,
+        stop.copy(
             name = name.trim(), type = type,
             startMinutes = start, endMinutes = end,
             ticketYuan = ticket, notes = notes?.trim()?.ifBlank { null },
-        ) else it
-    }
-    repo.saveAggregate(TripAggregate(agg.trip, agg.days, updated, agg.legs))
+        ),
+    )
 }
 
 @Composable
@@ -742,15 +740,15 @@ private fun EditStopDialog(
                         list.forEach { poi ->
                             TextButton(onClick = {
                                 scope.launch {
-                                    val cur = container.repo.loadAggregate(tripId) ?: return@launch
-                                    val updated = cur.stops.map {
-                                        if (it.id == stop.id) it.copy(
+                                    // P1-2 定向更新：补坐标转正只写本站一行
+                                    container.repo.updateStop(
+                                        tripId,
+                                        stop.copy(
                                             name = poi.name.ifBlank { name.trim() },
                                             coord = poi.location, amapPoiId = poi.id, verified = true,
-                                            openTime = poi.openTime ?: it.openTime,
-                                        ) else it
-                                    }
-                                    container.repo.saveAggregate(TripAggregate(cur.trip, cur.days, updated, cur.legs))
+                                            openTime = poi.openTime ?: stop.openTime,
+                                        ),
+                                    )
                                     onDone("已定位：${poi.name}")
                                 }
                             }) { Text("${poi.name}　${poi.address?.takeIf { it.isNotBlank() } ?: poi.adName.orEmpty()}".take(40)) }
@@ -858,7 +856,8 @@ private fun AddStopDialog(
                 startMinutes = autoStart,
                 openTime = poi?.openTime,
             )
-            container.repo.saveAggregate(TripAggregate(a.trip, a.days, a.stops + stop, a.legs))
+            // P1-2 定向写：连续添加只插新站一行
+            container.repo.upsertStop(tripId, stop)
             val q = bareName.ifBlank { poi?.name.orEmpty() }
             if (poi != null && q.isNotBlank()) rememberHistory(q)
             addedCount++

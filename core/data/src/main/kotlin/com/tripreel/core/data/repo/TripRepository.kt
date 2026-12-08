@@ -129,6 +129,23 @@ class TripRepository(
     /** 单段更新：路线实测后回填一条 Leg（改一处重测一段）。 */
     override suspend fun upsertLeg(tripId: String, leg: Leg) = tripDao.upsertLeg(Mappers.toEntity(leg, tripId))
 
+    /** P1-2 定向写：编辑/新增单站 O(1)，不重插全行程。 */
+    suspend fun updateStop(tripId: String, stop: Stop) = tripDao.updateStops(listOf(Mappers.toEntity(stop, tripId)))
+
+    suspend fun upsertStop(tripId: String, stop: Stop) = tripDao.upsertStop(Mappers.toEntity(stop, tripId))
+
+    /** P1-2 定向写：设出发日期=trip 一行 + days 若干行，不碰 stops/legs。 */
+    suspend fun setStartDate(trip: Trip, days: List<Day>) {
+        tripDao.upsertTrip(Mappers.toEntity(trip))
+        tripDao.updateDays(days.map(Mappers::toEntity))
+    }
+
+    /** P1-2 定向写：＋一天=trip 计数一行 + 新 day 一行。 */
+    suspend fun appendDay(trip: Trip, day: Day) {
+        tripDao.upsertTrip(Mappers.toEntity(trip))
+        tripDao.insertDays(listOf(Mappers.toEntity(day)))
+    }
+
     suspend fun deleteTrip(tripId: String) {
         tripDao.deleteTrip(tripId)
         tripDao.deleteDays(tripId)
@@ -148,9 +165,11 @@ class TripRepository(
     suspend fun mediaOnce(tripId: String): List<MediaRef> =
         mediaDao.mediaOnce(tripId).map(Mappers::fromEntity)
 
-    /** 按 uri 去重导入（重复选择同一张照片不产生新行）。 */
+    /** 按 uri 去重导入（重复选择同一张照片不产生新行；P2-2 一次 IN 查询替代逐条 COUNT）。 */
     suspend fun importMedia(tripId: String, media: List<MediaRef>) {
-        val fresh = media.filter { mediaDao.countByUri(it.uri) == 0 }
+        if (media.isEmpty()) return
+        val existing = mediaDao.existingUris(media.map { it.uri }).toSet()
+        val fresh = media.filterNot { it.uri in existing }
         if (fresh.isNotEmpty()) mediaDao.insertAll(fresh.map { Mappers.toEntity(it, tripId) })
     }
 
