@@ -32,11 +32,16 @@ class OkHttpAMapClient(
     private val baseUrl: String = "https://restapi.amap.com",
     private val minIntervalMs: Long = 400,
     private val qpsRetries: Int = 2,
+    private val imageIntervalMs: Long = 200,
+    private val cache: AmapCache? = null,
 ) : AMapClient {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val gate = kotlinx.coroutines.sync.Mutex()
-    private var lastCallAt = 0L
+    // P1-3 分道节流：配额类（POI/地理编码/路线）与图片类（静态图/天气，独立配额服务）互不排队
+    private val gateQuota = kotlinx.coroutines.sync.Mutex()
+    private var lastQuotaAt = 0L
+    private val gateImage = kotlinx.coroutines.sync.Mutex()
+    private var lastImageAt = 0L
 
     override suspend fun searchPlace(keywords: String, city: String?, types: String?, limit: Int): List<AmapPoi> {
         val params = mutableMapOf(
@@ -118,16 +123,24 @@ class OkHttpAMapClient(
      * 成功返回图片字节；业务失败返回 null（导出不应被单日瓦片失败卡死，调用方降级文字版）。
      */
     override suspend fun staticMapPng(centerGcj: LatLng, zoom: Int, markers: List<String>, paths: List<String>, size: String): ByteArray? {
+        val params = buildMap {
+            put("location", "${fmt6(centerGcj.lng)},${fmt6(centerGcj.lat)}")
+            put("zoom", zoom.coerceIn(3, 17).toString())
+            put("size", size)
+            if (markers.isNotEmpty()) put("markers", markers.joinToString("|"))
+            if (paths.isNotEmpty()) put("paths", paths.joinToString("|"))
+        }
+        // P0-2：静态图按 base64 缓存（同一天行程重导出零请求；base64 只存缓存层，不暴露 Key）
+        val c = cache
+        val ck = c?.let { AmapCachePolicy.keyFor("/v3/staticmap", params) }
+        if (c != null && ck != null) {
+            c.get(ck, AmapCachePolicy.maxAgeMs("/v3/staticmap"))?.let { hit ->
+                runCatching { java.util.Base64.getDecoder().decode(hit) }.getOrNull()?.let { return it }
+            }
+        }
         var attempt = 0
         while (true) {
-            throttle()
-            val params = buildMap {
-                put("location", "${fmt6(centerGcj.lng)},${fmt6(centerGcj.lat)}")
-                put("zoom", zoom.coerceIn(3, 17).toString())
-                put("size", size)
-                if (markers.isNotEmpty()) put("markers", markers.joinToString("|"))
-                if (paths.isNotEmpty()) put("paths", paths.joinToString("|"))
-            }
+            throttle(laneOf("/v3/staticmap"))
             val bytes = rawGetBytes("/v3/staticmap", params)
             // 高德出错时返回 JSON 而非图片：嗅探开头
             val head = String(bytes, 0, minOf(bytes.size, 64), Charsets.ISO_8859_1).trimStart()
@@ -140,6 +153,9 @@ class OkHttpAMapClient(
                 }
                 return null
             }
+            if (c != null && ck != null) {
+                runCatching { c.put(ck, java.util.Base64.getEncoder().encodeToString(bytes)) }
+            }
             return bytes
         }
     }
@@ -150,9 +166,17 @@ class OkHttpAMapClient(
     }
 
     private suspend fun get(path: String, params: Map<String, String>): String {
+        // P0-2：幂等 GET 先查缓存（业务错误体不入缓存，命中侧再防一手）
+        val c = cache
+        val ck = c?.let { AmapCachePolicy.keyFor(path, params) }
+        if (c != null && ck != null) {
+            c.get(ck, AmapCachePolicy.maxAgeMs(path))?.let { hit ->
+                if (STATUS_REGEX.find(hit)?.groupValues?.get(1) != "0") return hit
+            }
+        }
         var attempt = 0
         while (true) {
-            throttle()
+            throttle(laneOf(path))
             val body = rawGet(path, params)
             // 高德 HTTP 200 + status=0 也算业务错误
             val status = STATUS_REGEX.find(body)?.groupValues?.get(1)
@@ -166,16 +190,30 @@ class OkHttpAMapClient(
                 }
                 throw AMapException("0", info, code)
             }
+            if (c != null && ck != null) {
+                runCatching { c.put(ck, body) }
+            }
             return body
         }
     }
 
-    /** 全局串行节流：Mutex 跨 delay 持有，天然把逐站循环压到 QPS 限额内。 */
-    private suspend fun throttle() {
-        gate.withLock {
-            val wait = lastCallAt + minIntervalMs - System.currentTimeMillis()
-            if (wait > 0) kotlinx.coroutines.delay(wait)
-            lastCallAt = System.currentTimeMillis()
+    /** 天气/静态图走独立配额道，其余（POI/地理编码/路线）走配额道。 */
+    private fun laneOf(path: String): Boolean = path.contains("/weather") || path.contains("/staticmap")
+
+    /** 道内串行节流：Mutex 跨 delay 持有，天然把逐站循环压到 QPS 限额内。 */
+    private suspend fun throttle(isImageLane: Boolean) {
+        if (isImageLane) {
+            gateImage.withLock {
+                val wait = lastImageAt + imageIntervalMs - System.currentTimeMillis()
+                if (wait > 0) kotlinx.coroutines.delay(wait)
+                lastImageAt = System.currentTimeMillis()
+            }
+        } else {
+            gateQuota.withLock {
+                val wait = lastQuotaAt + minIntervalMs - System.currentTimeMillis()
+                if (wait > 0) kotlinx.coroutines.delay(wait)
+                lastQuotaAt = System.currentTimeMillis()
+            }
         }
     }
 

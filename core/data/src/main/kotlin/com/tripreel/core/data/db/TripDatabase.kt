@@ -6,12 +6,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.tripreel.core.data.dao.AmapCacheDao
 import com.tripreel.core.data.dao.CityPinDao
 import com.tripreel.core.data.dao.ExpenseDao
 import com.tripreel.core.data.dao.MediaDao
 import com.tripreel.core.data.dao.PackingDao
 import com.tripreel.core.data.dao.PaymentDao
 import com.tripreel.core.data.dao.TripDao
+import com.tripreel.core.data.entity.AmapCacheEntity
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.DayEntity
 import com.tripreel.core.data.entity.ExpenseEntity
@@ -33,8 +35,9 @@ import com.tripreel.core.data.entity.TripEntity
         CityPinEntity::class,
         ExpenseEntity::class,
         PaymentEntity::class,
+        AmapCacheEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class TripDatabase : RoomDatabase() {
@@ -44,6 +47,7 @@ abstract class TripDatabase : RoomDatabase() {
     abstract fun cityPinDao(): CityPinDao
     abstract fun expenseDao(): ExpenseDao
     abstract fun paymentDao(): PaymentDao
+    abstract fun amapCacheDao(): AmapCacheDao
 
     companion object {
         @Volatile
@@ -100,10 +104,21 @@ abstract class TripDatabase : RoomDatabase() {
             }
         }
 
+        /** v5→v6 只加 amap_cache 表（高德响应缓存 P0-2）。 */
+        private val MIG_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `amap_cache` (" +
+                        "`key` TEXT NOT NULL, `body` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`key`))",
+                )
+            }
+        }
+
         fun get(context: Context): TripDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, TripDatabase::class.java, "tripreel.db")
-                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5)
+                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6)
                     .fallbackToDestructiveMigration() // 仅兜底其它未声明的旧版本路径
                     .build()
                     .also { instance = it }

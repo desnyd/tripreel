@@ -10,6 +10,7 @@ import com.tripreel.core.ai.createProvider
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.CoordTransform
 import com.tripreel.core.amap.OkHttpAMapClient
+import com.tripreel.core.data.db.RoomAmapCache
 import com.tripreel.core.data.db.TripDatabase
 import com.tripreel.core.data.pipeline.ItineraryDraftService
 import com.tripreel.core.data.pipeline.RouteMeasureService
@@ -34,7 +35,8 @@ class AppContainer(app: Application) {
     val repo = TripRepository(db.tripDao(), db.mediaDao(), db.packingDao(), db.cityPinDao(), db.expenseDao(), db.paymentDao())
     val backup = com.tripreel.core.data.backup.BackupService(repo)
 
-    val keyStore: ApiKeyStore = AndroidKeystoreApiKeyStore(app)
+    // P0-3：Keystore 解密走内存缓存（每个高德请求解密一次 → 只解密一次）
+    val keyStore: ApiKeyStore = com.tripreel.core.data.secret.CachingApiKeyStore(AndroidKeystoreApiKeyStore(app))
 
     private val cfg: SharedPreferences = app.getSharedPreferences("tripreel_ai_cfg", Context.MODE_PRIVATE)
 
@@ -66,7 +68,10 @@ class AppContainer(app: Application) {
         }
     }
 
-    val amap: AMapClient = OkHttpAMapClient(keyProvider = { keyStore.get(KEY_AMAP) ?: "" })
+    val amap: AMapClient = OkHttpAMapClient(
+        keyProvider = { keyStore.get(KEY_AMAP) ?: "" },
+        cache = RoomAmapCache(db.amapCacheDao()), // P0-2：重复操作零高德请求
+    )
 
     val footprint = com.tripreel.core.data.pipeline.FootprintService(amap, repo)
 

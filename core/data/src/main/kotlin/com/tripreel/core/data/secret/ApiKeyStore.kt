@@ -30,6 +30,31 @@ class InMemoryApiKeyStore : ApiKeyStore {
     override fun configuredProviders() = map.keys.toSet()
 }
 
+/**
+ * 内存缓存装饰器（P0-3）：Keystore 解密是 IPC+AES-GCM，每个高德请求都解密一次纯浪费。
+ * set/delete 即时失效；进程内明文驻留与「随请求走内存」的既有暴露面一致，不落盘。
+ */
+class CachingApiKeyStore(private val delegate: ApiKeyStore) : ApiKeyStore {
+    private val mem = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override fun get(providerId: String): String? {
+        mem[providerId]?.let { return it }
+        return delegate.get(providerId)?.also { mem[providerId] = it }
+    }
+
+    override fun set(providerId: String, key: String) {
+        mem[providerId] = key
+        delegate.set(providerId, key)
+    }
+
+    override fun delete(providerId: String) {
+        mem.remove(providerId)
+        delegate.delete(providerId)
+    }
+
+    override fun configuredProviders(): Set<String> = delegate.configuredProviders()
+}
+
 class AndroidKeystoreApiKeyStore(context: Context) : ApiKeyStore {
     private val prefs = context.applicationContext.getSharedPreferences("tripreel_keys", Context.MODE_PRIVATE)
     private val prefsKey = "keys"

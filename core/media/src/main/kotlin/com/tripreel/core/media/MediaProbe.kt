@@ -31,9 +31,9 @@ class MediaProbe(private val context: Context) {
         return ProbeResult(coord, taken, dur)
     }
 
-    /** 组装 MediaRef；吸附结果（stopId/matchMethod）由调用方用 MediaMatcher 决定后传入。 */
-    fun toMediaRef(id: String, tripId: String, uri: String, kind: MediaKind, stopId: String?, method: MediaMatchMethod): MediaRef {
-        val p = probe(Uri.parse(uri), kind)
+    /** 组装 MediaRef；吸附结果（stopId/matchMethod）由调用方用 MediaMatcher 决定后传入。probed 传入已探测结果可免二次 EXIF/解码（P1-4）。 */
+    fun toMediaRef(id: String, tripId: String, uri: String, kind: MediaKind, stopId: String?, method: MediaMatchMethod, probed: ProbeResult? = null): MediaRef {
+        val p = probed ?: probe(Uri.parse(uri), kind)
         return MediaRef(
             id = id,
             uri = uri,

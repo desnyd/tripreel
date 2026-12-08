@@ -186,24 +186,28 @@ fun MediaAssignScreen(
                     MatchStop(it.id, it.coord!!, it.dayId.substringAfterLast("-d").toIntOrNull() ?: 0, it.startMinutes, it.endMinutes)
                 }
                 val imported = ArrayList<MediaRef>()
-                uris.forEachIndexed { idx, uri ->
-                    runCatching {
-                        container.appCtx.contentResolver.takePersistableUriPermission(
-                            uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                // P0-3：逐张 EXIF/视频元数据探测挪 IO；P1-4：probe 结果直接复用，不再二次探测
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.forEachIndexed { idx, uri ->
+                        runCatching {
+                            container.appCtx.contentResolver.takePersistableUriPermission(
+                                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        }
+                        val kind = guessKind(container, uri)
+                        val p = probe.probe(uri, kind)
+                        val cand = MatchCandidate(uri.toString(), p.exifCoord, p.takenAtEpochMs?.let { MediaProbe.minutesOfDay(it) })
+                        val res = MediaMatcher.match(cand, matchStops)
+                        imported += probe.toMediaRef(
+                            id = "md-$tripId-${System.currentTimeMillis()}-$idx",
+                            tripId = tripId,
+                            uri = uri.toString(),
+                            kind = kind,
+                            stopId = res.stopId,
+                            method = if (res.stopId != null) MediaMatchMethod.ExifCluster else MediaMatchMethod.Manual,
+                            probed = p,
                         )
                     }
-                    val kind = guessKind(container, uri)
-                    val p = probe.probe(uri, kind)
-                    val cand = MatchCandidate(uri.toString(), p.exifCoord, p.takenAtEpochMs?.let { MediaProbe.minutesOfDay(it) })
-                    val res = MediaMatcher.match(cand, matchStops)
-                    imported += probe.toMediaRef(
-                        id = "md-$tripId-${System.currentTimeMillis()}-$idx",
-                        tripId = tripId,
-                        uri = uri.toString(),
-                        kind = kind,
-                        stopId = res.stopId,
-                        method = if (res.stopId != null) MediaMatchMethod.ExifCluster else MediaMatchMethod.Manual,
-                    )
                 }
                 container.repo.importMedia(tripId, imported)
                 busy = null

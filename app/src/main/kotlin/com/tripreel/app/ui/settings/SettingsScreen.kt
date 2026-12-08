@@ -117,13 +117,16 @@ private fun BackupCard(container: AppContainer) {
         if (uri != null) {
             scope.launch {
                 status = "正在恢复…"
+                // P0-3：整文件读+JSON 解析挪 IO，不卡主线程
                 val text = runCatching {
-                    ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    }
                 }.getOrNull()
                 if (text == null) {
                     status = "读不到所选文件"
                 } else {
-                    val r = runCatching { container.backup.import(text) }
+                    val r = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { container.backup.import(text) } }
                         .getOrElse {
                             status = "恢复失败：${it.message?.take(80)}"
                             return@launch
@@ -141,10 +144,11 @@ private fun BackupCard(container: AppContainer) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.material3.TextButton(onClick = {
                     scope.launch {
-                        val json = container.backup.exportAll()
+                        // P0-3：全行程序列化+落盘挪 IO
+                        val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { container.backup.exportAll() }
                         val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
                         val out = java.io.File(dir, "tripreel-backup-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.json")
-                        out.writeText(json)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { out.writeText(json) }
                         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", out)
                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                             type = "application/json"
