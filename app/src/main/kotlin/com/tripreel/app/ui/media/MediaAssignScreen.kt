@@ -53,6 +53,9 @@ import com.tripreel.core.model.MediaMatchMethod
 import com.tripreel.core.model.MediaRef
 import com.tripreel.core.model.Stop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.util.Base64
@@ -86,16 +89,26 @@ fun MediaAssignScreen(
 
     suspend fun runCaptions(photos: List<MediaRef>) {
         val llm = container.provider(AiFeature.CAPTION) ?: return
-        photos.forEachIndexed { i, m ->
-            busy = "AI 配文 ${i + 1}/${photos.size}…"
-            val b64 = withContext(Dispatchers.IO) {
-                encodeScaledBase64(container.appCtx, m.uri, 640)
-            } ?: return@forEachIndexed
-            val stopName = stopNameById[m.stopId ?: ""]
-            val caption = runCatching {
-                withContext(Dispatchers.IO) { generateCaption(llm, stopName, b64) }
-            }.getOrNull()?.caption
-            if (!caption.isNullOrBlank()) container.repo.updateMediaCaption(tripId, m, caption)
+        // P1-4：两道并发（本地网关/远端 API 都吃得住 2 路；串行 N 张=N 倍延迟）
+        val gate = kotlinx.coroutines.sync.Semaphore(2)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        kotlinx.coroutines.coroutineScope {
+            photos.map { m ->
+                launch(Dispatchers.IO) {
+                    gate.acquire()
+                    try {
+                        val b64 = encodeScaledBase64(container.appCtx, m.uri, 640)
+                        if (b64 != null) {
+                            busy = "AI 配文 ${done.incrementAndGet()}/${photos.size}…"
+                            val stopName = stopNameById[m.stopId ?: ""]
+                            val caption = runCatching { generateCaption(llm, stopName, b64) }.getOrNull()?.caption
+                            if (!caption.isNullOrBlank()) container.repo.updateMediaCaption(tripId, m, caption)
+                        }
+                    } finally {
+                        gate.release()
+                    }
+                }
+            }.joinAll()
         }
     }
 

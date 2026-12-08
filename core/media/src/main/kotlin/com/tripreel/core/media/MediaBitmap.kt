@@ -16,22 +16,33 @@ import kotlin.math.max
  */
 object MediaBitmap {
 
+    /** P1-4：解码结果 LruCache（48MB 预算）——预览 scrub、重复进挑照片页不再重解码。 */
+    private val cache = object : android.util.LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
     /** 按 maxEdge 降采样解码照片，并按 EXIF orientation 旋转/镜像。失败 null。 */
-    fun decodeScaled(ctx: Context, uri: Uri, maxEdge: Int): Bitmap? = runCatching {
-        ctx.contentResolver.openInputStream(uri)?.use { ins ->
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeStream(ins, null, opts)
-            if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
-            var sample = 1
-            while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxEdge) sample *= 2
-            ctx.contentResolver.openInputStream(uri)?.use { ins2 ->
-                val bmp = BitmapFactory.decodeStream(
-                    ins2, null, BitmapFactory.Options().apply { inSampleSize = sample },
-                ) ?: return@runCatching null
-                applyExifRotation(ctx, uri, bmp)
+    fun decodeScaled(ctx: Context, uri: Uri, maxEdge: Int): Bitmap? {
+        val key = "$uri|$maxEdge"
+        cache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+        val bmp = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(ins, null, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (max(opts.outWidth, opts.outHeight) / (sample * 2) >= maxEdge) sample *= 2
+                ctx.contentResolver.openInputStream(uri)?.use { ins2 ->
+                    val b = BitmapFactory.decodeStream(
+                        ins2, null, BitmapFactory.Options().apply { inSampleSize = sample },
+                    ) ?: return@runCatching null
+                    applyExifRotation(ctx, uri, b)
+                }
             }
-        }
-    }.getOrNull()
+        }.getOrNull() ?: return null
+        cache.put(key, bmp)
+        return bmp
+    }
 
     /** 按 EXIF orientation 旋转 bmp（无 EXIF/已正向时原样返回，不复制）。 */
     fun applyExifRotation(ctx: Context, uri: Uri, bmp: Bitmap): Bitmap {

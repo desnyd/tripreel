@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 /** 媒体取帧：照片解码缓存（短边~1100），视频 MediaMetadataRetriever 按 elapsed 抽帧。 */
 class MediaFrames(context: Context) : AutoCloseable {
@@ -62,6 +63,31 @@ class MediaFrames(context: Context) : AutoCloseable {
     /** 解码照片并按 EXIF orientation 修正方向（竖拍照片不再躺倒）。 */
     fun decodeScaled(uri: Uri, maxEdge: Int): Bitmap? =
         com.tripreel.core.media.MediaBitmap.decodeScaled(appCtx, uri, maxEdge)
+
+    // P1-4 预览抽帧：IO 线程抽，主线程只读最新就绪帧（可能滞后一拍，OPTION_CLOSEST 观感几乎一致）
+    private val ioMutex = kotlinx.coroutines.sync.Mutex()
+    private var peekFrame: Bitmap? = null
+    private var peekKey: String? = null
+
+    suspend fun prefetchVideo(uri: String, elapsedMs: Long) {
+        val key = "$uri|${elapsedMs / 200}"
+        if (peekKey == key) return
+        ioMutex.withLock {
+            if (peekKey == key) return@withLock
+            runCatching {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    if (loadedUri != uri) {
+                        retriever.setDataSource(appCtx, Uri.parse(uri))
+                        loadedUri = uri
+                    }
+                    retriever.getFrameAtTime(max(0, elapsedMs) * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?.let { com.tripreel.core.media.MediaBitmap.applyVideoRotation(retriever, it) }
+                }
+            }.getOrNull()?.let { peekFrame = it; peekKey = key }
+        }
+    }
+
+    fun peekVideoFrame(): Bitmap? = peekFrame
 
     override fun close() {
         runCatching { retriever.release() }
@@ -478,10 +504,23 @@ class FilmEngine(private val activity: Activity) {
                             .zoom(zoom).tilt(pitch).bearing(0.0)
                             .build(),
                     )
-                    updateTraveled(m, traveled)
+                    // P1-1：已走线内容没变（媒体/日卡场景恒整段）就不重发 GeoJSON——
+                    // setGeoJson 触发地图侧重三角化，全片多数帧可跳过；行进场景仍逐帧更新
+                    val tKey = traveled.size to traveled.lastOrNull()
+                    if (tKey != lastTraveledKey) {
+                        updateTraveled(m, traveled)
+                        lastTraveledKey = tKey
+                    }
                     mv.addOnDidFinishRenderingFrameListener(
                         object : org.maplibre.android.maps.MapView.OnDidFinishRenderingFrameListener {
+                            private var partial = 0
                             override fun onDidFinishRenderingFrame(fullyRendered: Boolean, frameDurationNs: Double, cached: Double) {
+                                // P1-1 fullyRendered 闸：瓦片没齐先等下一帧（最多再等 2 帧，
+                                // 防低端机永不 fully 卡死——超时兜底仍出帧）
+                                if (!fullyRendered && ++partial < 3) {
+                                    m.triggerRepaint()
+                                    return
+                                }
                                 try {
                                     mv.removeOnDidFinishRenderingFrameListener(this)
                                     // getViewContent 走 legacy drawing cache，硬件加速下恒 null（真机实测）——
@@ -532,6 +571,9 @@ class FilmEngine(private val activity: Activity) {
                 ),
             )
         }
+
+        /** P1-1：上一帧已走线指纹（size+末点），相同则跳过 setGeoJson。 */
+        private var lastTraveledKey: Pair<Int, LatLng?>? = null
 
         fun detach() {
             main.post {

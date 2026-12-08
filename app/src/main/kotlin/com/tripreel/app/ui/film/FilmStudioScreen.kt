@@ -667,6 +667,15 @@ internal fun FilmPreview(
         }
         LaunchedEffect(tMs, styleReady) {
             val m = map ?: return@LaunchedEffect
+            // P1-4：当前场景若是视频，抽帧挪 IO（叠加层只读就绪帧）
+            if (prepared != null) {
+                val (sc, scStart) = timeline.sliceAt(tMs)
+                if (sc is ShowcaseScene && sc.mediaKind == com.tripreel.core.model.MediaKind.Video) {
+                    sc.mediaId?.let { mid ->
+                        prepared.mediaUris[mid]?.let { (uri, _) -> mediaFrames.prefetchVideo(uri, tMs - scStart) }
+                    }
+                }
+            }
             val cam = timeline.cameraAt(tMs)
             val gcj = CoordTransform.wgs84ToGcj02(cam.center)
             m.setCameraPosition(
@@ -774,7 +783,11 @@ private fun buildPreviewFrame(
                 mediaAlpha = fadeAlpha(tMs, sceneStart, scene.durationMs),
                 media = scene.mediaId?.let { id ->
                     scene.mediaKind?.let { kind ->
-                        prepared.mediaUris[id]?.let { (uri, _) -> media.frameAt(id, kind, uri, elapsed) }
+                        prepared.mediaUris[id]?.let { (uri, _) ->
+                            // P1-4：视频帧由 LaunchedEffect 在 IO 线程预取，这里只读就绪帧
+                            if (kind == com.tripreel.core.model.MediaKind.Video) media.peekVideoFrame()
+                            else media.frameAt(id, kind, uri, elapsed)
+                        }
                     }
                 },
             )
