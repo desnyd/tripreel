@@ -69,6 +69,15 @@
 - [x] **R8 压缩**：release minify+资源收缩+arm-only ABI：**55.8MB → 21.3MB**
 - 同批：分享收口（小红书/相册文本+截图直达抄作业）、公交实测（高德 transit 替代失真估算）、场景微调（删场景/换图/改字幕）、站拖拽重排
 
+## M5 100× 性能轮 ✅（2026-12-08，方案 docs/PERF-100X.md，266 测 0 败）
+- [x] **合成 pts**：成片时长恒=帧数/fps，删墙钟节拍与跳帧（抓帧慢=导出慢的自然背压）（c17ddc0）
+- [x] **高德响应缓存**：SHA-256 量化键+TTL 分级（walking 永久/driving|transit 12h/weather 30min/POI 30天）+Room v6 amap_cache+节流分道（配额 400ms/图片 200ms）（7bd98de）
+- [x] **主线程 IO 清扫**：Keystore 解密缓存装饰、备份读写挪 IO、照片双 probe 消除（7bd98de）
+- [x] **定向写**：改一站不再全删重插（updateStop/upsertStop/setStartDate/appendDay）；天气同城去重；导入 uri 去重一次 IN（6a53f1a）
+- [x] **渲染与 IO**：fullyRendered 闸、已走线指纹跳重发、AI 配文 2 道并发、预览抽帧挪 IO、照片解码 LruCache（fc8adf5）
+- [x] **静态场景背景复用**：相机+已走线+载具位姿全等跳 GL 捕获（展示场景 ~78 帧/站全命中）（8935e10）
+- 砍掉（复核后）：相册增量扫描（本就单查询）、磁盘场景缓存、fadeDuration（v11 无 API）、invalidation-Flow 重构（押后）
+
 ## v1.5
 - planned-vs-actual 双线动画；编码器降级链（软编/帧序列）；SSE 推广到 Anthropic 与抄作业/配文；轨迹统计卡（累计爬升/海拔剖面）；瓦片源切换（天地图/style URL）+ 暗色霓虹影片主题（依赖暗色瓦片，ADR-0002）
 ## v2

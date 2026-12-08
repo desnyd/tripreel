@@ -3,6 +3,21 @@
 > 2026-12-08。基于 HEAD=77c247e 真实代码三路剖析（导出管线 / 网络与AI / App与数据层），全部结论带 file:line。
 > 原则：不增加资源、不牺牲功能/正确性/稳定性/可维护性。**先充分探索，未改任何代码。**
 
+## 实施状态（2026-12-08，HEAD=8935e10，266 测 0 败）
+
+| 项 | 落点 | commit |
+|---|---|---|
+| P0-3 主线程IO清扫（Keystore 缓存/备份IO/双probe消除） | CachingApiKeyStore、SettingsScreen、MediaProbe/MediaAssignScreen | 7bd98de |
+| P0-2 高德响应缓存（SHA-256 量化键+TTL 分级+Room amap_cache v6+节流分道） | core:amap AmapCache、OkHttpAMapClient、RoomAmapCache | 7bd98de |
+| P1-2 定向写（updateStop/upsertStop/setStartDate/appendDay，改一站不再全删重插）+ P1-3 天气同城去重 + P2-2 杂项 | TripRepository/Daos/EditorScreen/WeatherService | 6a53f1a |
+| P0-1 合成 pts（**实现裁决**：Surface 通道公开 API 拿不到输入戳，改输出侧重写 pts=序号×帧长；帧循环删墙钟节拍与跳帧，抓帧慢=导出慢的自然背压，时长恒=帧数/fps） | FilmEncoder.drainEncoder、FilmEngine.runFrameLoop | c17ddc0 |
+| P1-1 fullyRendered 闸 + 已走线指纹跳重发 + P1-4 AI配文2道并发/预览抽帧挪IO/decodeScaled LruCache | FilmEngine、MediaAssignScreen、MediaBitmap | fc8adf5 |
+| P2-1 静态场景背景复用（相机+已走线+载具位姿全等跳 GL 捕获；**内存版**，磁盘场景缓存裁决不做=复杂度>收益）+ pickTrimCandidate 除歧 | FilmEngine.runFrameLoop、FilmTimelineFactory | 8935e10 |
+
+**砍掉项（复核后不做）**：DevicePhotoScanner 增量扫描（现状本就是单条 MediaStore 列查询，剖析高估）；磁盘场景缓存；MapLibre fadeDuration(0)（v11 无此 API）；完整 invalidation-Flow 重构与 FootprintScreen per-trip flow（风险大收益边际，押后）；ByteBuffer/I420 快路（1080p 软转每帧 >30ms 吃掉收益）。
+
+---
+
 ---
 
 ## 0. 结论速览
