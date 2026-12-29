@@ -24,7 +24,7 @@ import com.tripreel.app.film.YearFilmFactory
 import kotlinx.coroutines.flow.first
 
 /**
- * 年度总结影片：把这一年所有旅程合成一部回顾片（每段旅程 = 一个 DAY 卡）。
+ * 年度总结影片：把这一年所有行程合成一部回顾片（每段行程 = 一个 DAY 卡）。
  * 复用 FilmPreview + FilmEngine 整条管线——预览=导出，与单行程影片完全同源。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,7 +38,7 @@ fun YearFilmScreen(year: Int, container: AppContainer, onBack: () -> Unit) {
     LaunchedEffect(year) {
         try {
             val trips = container.repo.watchTrips().first()
-                .filter { it.startDate?.take(4) == year.toString() }
+                .filter { it.id != com.tripreel.app.data.SampleTrip.ID && it.startDate?.take(4) == year.toString() }
                 .sortedBy { it.startDate }
             tripCount = trips.size
             val inputs = trips.mapNotNull { t ->
@@ -67,7 +67,7 @@ fun YearFilmScreen(year: Int, container: AppContainer, onBack: () -> Unit) {
         val s = source
         if (s == null || prepared == null) {
             Text(
-                loadError ?: if (s != null) "$year 年的行程都没有已定位的地点，没法成片" else "正在汇总这一年的旅程…",
+                loadError ?: if (s != null) "$year 年的行程都没有已定位的地点，没法成片" else "正在汇总这一年的行程…",
                 modifier = Modifier.padding(pad).padding(24.dp),
             )
             return@Scaffold
@@ -78,7 +78,7 @@ fun YearFilmScreen(year: Int, container: AppContainer, onBack: () -> Unit) {
             prepared = prepared,
             options = options,
             container = container,
-            note = "这一年共 $tripCount 段旅程，每段浓缩成影片里的一天。",
+            note = "这一年共 $tripCount 段行程，每段浓缩成影片里的一天。",
             onTuning = null,
             modifier = Modifier.padding(pad),
         )

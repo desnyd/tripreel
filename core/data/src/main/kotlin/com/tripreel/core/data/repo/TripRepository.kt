@@ -152,10 +152,11 @@ class TripRepository(
     private fun TripWithChildren.toAggregate(): TripAggregate {
         val legs = legs.map(Mappers::fromEntity)
         val days = days.sortedBy { it.dayIndex }.map(Mappers::fromEntity)
+        val trip = Mappers.fromEntity(trip)
         return TripAggregate(
-            trip = Mappers.fromEntity(trip),
+            trip = trip,
             days = days,
-            stops = LegSync.timedArrivals(stops.sortedBy { it.orderIndex }.map(Mappers::fromEntity), legs, days),
+            stops = LegSync.timedArrivals(stops.sortedBy { it.orderIndex }.map(Mappers::fromEntity), legs, days, trip.meta.dayStart),
             legs = legs,
         )
     }
@@ -185,7 +186,7 @@ class TripRepository(
      * 站点编辑的原子写：改增 [upserts]、删 [deleteIds]，路段换成与新站序一致的 [legs]
      * （调用方用 LegSync 算好）。一个事务，读者不会看到「站变了路段没跟上」的半成品。
      */
-    suspend fun editStops(tripId: String, upserts: List<Stop>, deleteIds: List<String>, legs: List<Leg>) =
+    override suspend fun editStops(tripId: String, upserts: List<Stop>, deleteIds: List<String>, legs: List<Leg>) =
         tripDao.editStops(
             tripId,
             upserts.map { Mappers.toEntity(it, tripId) },
@@ -204,11 +205,11 @@ class TripRepository(
         tripDao.setTripMeta(tripId, Mappers.encodeMeta(meta))
 
     /** P1-2 定向写：设出发日期=trip 一行 + days 若干行，不碰 stops/legs。 */
-    suspend fun setStartDate(trip: Trip, days: List<Day>) =
+    override suspend fun setStartDate(trip: Trip, days: List<Day>) =
         tripDao.updateTripAndDays(Mappers.toEntity(trip), days.map(Mappers::toEntity))
 
     /** P1-2 定向写：＋一天=trip 计数一行 + 新 day 一行。 */
-    suspend fun appendDay(trip: Trip, day: Day) = tripDao.appendDay(Mappers.toEntity(trip), Mappers.toEntity(day))
+    override suspend fun appendDay(trip: Trip, day: Day) = tripDao.appendDay(Mappers.toEntity(trip), Mappers.toEntity(day))
 
     /** 全部子表由外键级联清理（v8）。 */
     suspend fun deleteTrip(tripId: String) = tripDao.deleteTrip(tripId)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -71,9 +72,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 首页：正在进行（或最近要出发）的行程放最上面，其次才是新建和其他旅程。每张卡自带状态条——
+ * 首页：正在进行（或最近要出发）的行程放最上面，其次才是新建和其他行程。每张卡自带状态条——
  * 出发倒计时 / 体检分 / 素材数 / 台账待结算，行后行程直接给「去成片」入口。
- * 亮点不该藏在子页：打开首页就要能看见每段旅程"进行到哪一步"。
+ * 亮点不该藏在子页：打开首页就要能看见每段行程"进行到哪一步"。
  */
 @Composable
 fun TripListScreen(
@@ -83,6 +84,7 @@ fun TripListScreen(
     onNewTrip: (prefill: String?) -> Unit,
     onCopyPaste: () -> Unit,
     onSettings: () -> Unit,
+    onWeb: () -> Unit,
     onOpenFilm: (String) -> Unit = {},
 ) {
     // Flow 必须 remember：watchXxx() 每次调用返回新 Flow，collectAsState 会因 key 变化在每次重组时取消并重订阅
@@ -92,13 +94,14 @@ fun TripListScreen(
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("旅程", style = MaterialTheme.typography.titleLarge) },
+            title = { Text("我的行程", style = MaterialTheme.typography.titleLarge) },
             actions = {
+                IconButton(onClick = onWeb) { Icon(Icons.Default.Computer, contentDescription = "在电脑上看") }
                 IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "设置") }
             },
         )
     }) { pad ->
-        val all = trips ?: return@Scaffold // 还没读出来，别先闪一下「还没有旅程」
+        val all = trips ?: return@Scaffold // 还没读出来，别先闪一下「还没有行程」
         val focus = OnTrip.focus(all, LocalDate.now())
         LazyColumn(
             Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp),
@@ -131,7 +134,7 @@ fun TripListScreen(
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { onNewTrip(null) }, modifier = Modifier.weight(1f)) { Text("＋ 新行程") }
+                        Button(onClick = { onNewTrip(null) }, modifier = Modifier.weight(1f)) { Text("＋ 新建行程") }
                         OutlinedButton(onClick = onCopyPaste, modifier = Modifier.weight(1f)) { Text("抄作业") }
                     }
                 }
@@ -139,7 +142,7 @@ fun TripListScreen(
                 if (rest.isNotEmpty()) {
                     item {
                         Text(
-                            if (focus != null) "其他旅程 · ${rest.size}" else "我的旅程 · ${rest.size}",
+                            if (focus != null) "其他行程 · ${rest.size}" else "全部行程 · ${rest.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -232,7 +235,7 @@ private fun HeroCard(onNewTrip: () -> Unit, onCopyPaste: () -> Unit) {
     }
 }
 
-/** 旅程阶段（纯函数，可单测）：无日期=null；结束日在今天之后=行前；否则=行后。 */
+/** 行程阶段（纯函数，可单测）：无日期=null；结束日在今天之后=行前；否则=行后。 */
 internal fun tripPhase(trip: Trip, today: LocalDate): Pair<Boolean, Long>? {
     val start = trip.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return null
     val ended = start.plusDays((trip.days - 1).coerceAtLeast(0).toLong())

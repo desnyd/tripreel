@@ -1,5 +1,8 @@
 package com.tripreel.core.ai.brief
 
+import com.tripreel.core.model.parseClock
+import com.tripreel.core.model.formatClock
+import com.tripreel.core.model.DEFAULT_DAY_START
 import com.tripreel.core.model.PaceMode
 import java.time.LocalDate
 import kotlinx.serialization.Serializable
@@ -33,6 +36,14 @@ data class TripBrief(
     val pace: PaceMode = PaceMode.Normal,
     val foodie: Boolean = false,
     val selfDriving: Boolean = false,
+    /** 混合交通：一部分飞机/高铁，一部分租车自驾；此时 selfDriving=false。 */
+    val mixedTransport: Boolean = false,
+    /** 混合交通怎么组合，用户原话。 */
+    val transportNote: String = "",
+    /** 每天最早出发时间 HH:mm。 */
+    val departTime: String = "08:00",
+    /** 每天最晚到达时间 HH:mm；空 = 不限。 */
+    val arriveBy: String = "",
     val preferences: String = "",
     val avoid: List<String> = emptyList(),
     /** 用户第一句原话，行程里留档。 */
@@ -109,7 +120,10 @@ object BriefRules {
         }
         append("\n同行：").append(if (b.travelers > 0) "${b.travelers} 人" else "人数未定").append(" · 节奏$pace")
         if (b.selfDriving) append(" · 自驾")
+        if (b.mixedTransport) append(" · 混合交通")
+        if (b.mixedTransport && b.transportNote.isNotBlank()) append("（${b.transportNote}）")
         if (b.foodie) append(" · 美食优先")
+        append("\n作息：${b.departTime} 出发").append(if (b.arriveBy.isBlank()) "" else "，每天 ${b.arriveBy} 前到达")
         if (b.alongRoute) append("\n沿途：顺路安排景点")
         if (b.preferences.isNotBlank()) append("\n偏好：${b.preferences}")
         if (b.avoid.isNotEmpty()) append("\n不想去：${b.avoid.joinToString("、")}")
@@ -161,7 +175,22 @@ object BriefRules {
             }
         }
 
+        fun clock(s: String, label: String): String? {
+            if (s.isBlank()) return null
+            val m = parseClock(s)
+            if (m == null) warnings += "$label「$s」格式无法识别，已忽略"
+            return m?.let(::formatClock)
+        }
+        val departTime = clock(raw.departTime, "出发时间") ?: formatClock(DEFAULT_DAY_START)
+        var arriveBy = clock(raw.arriveBy, "最晚到达时间").orEmpty()
+        if (arriveBy.isNotEmpty() && arriveBy <= departTime) {
+            warnings += "最晚到达 $arriveBy 不晚于出发时间 $departTime，已忽略"
+            arriveBy = ""
+        }
+
         val brief = raw.copy(
+            departTime = departTime,
+            arriveBy = arriveBy,
             origin = origin,
             destination = destination,
             via = via,
@@ -169,6 +198,8 @@ object BriefRules {
             startDate = date,
             travelers = raw.travelers.coerceIn(0, 20), // 0 = 未填（blocker 拦下，不偷偷补 1）
             preferences = raw.preferences.trim().take(300),
+            selfDriving = raw.selfDriving && !raw.mixedTransport,
+            transportNote = raw.transportNote.take(200),
             avoid = raw.avoid.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10),
         )
         return brief to warnings

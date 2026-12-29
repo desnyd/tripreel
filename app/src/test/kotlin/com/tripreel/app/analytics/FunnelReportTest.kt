@@ -28,7 +28,7 @@ class FunnelReportTest {
     @Test
     fun `side events are listed only once they happened`() {
         val lines = FunnelReport.lines(mapOf(FunnelEvent.SampleOpened to 3))
-        assertTrue(lines.any { it.startsWith("体验示例旅程") })
+        assertTrue(lines.any { it.startsWith("体验示例行程") })
         assertTrue(lines.none { it.startsWith("生成海报") })
     }
 

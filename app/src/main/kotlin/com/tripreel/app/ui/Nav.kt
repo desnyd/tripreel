@@ -11,6 +11,7 @@ sealed interface Dest {
     data class NewTrip(val prefill: String? = null) : Dest
     data object CopyPaste : Dest
     data object Footprint : Dest
+    data object Web : Dest
     data class Editor(val tripId: String) : Dest
     data class Map(val tripId: String) : Dest
     data class Media(val tripId: String) : Dest
@@ -29,6 +30,7 @@ internal object DestCodec {
         is Dest.NewTrip -> "new:" + d.prefill.orEmpty()
         Dest.CopyPaste -> "copy"
         Dest.Footprint -> "footprint"
+        Dest.Web -> "web"
         is Dest.Editor -> "editor:" + d.tripId
         is Dest.Map -> "map:" + d.tripId
         is Dest.Media -> "media:" + d.tripId
@@ -46,6 +48,7 @@ internal object DestCodec {
             "new" -> Dest.NewTrip(arg.ifEmpty { null })
             "copy" -> Dest.CopyPaste
             "footprint" -> Dest.Footprint
+            "web" -> Dest.Web
             "editor" -> Dest.Editor(arg)
             "map" -> Dest.Map(arg)
             "media" -> Dest.Media(arg)

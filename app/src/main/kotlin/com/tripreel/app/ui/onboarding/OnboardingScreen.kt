@@ -53,8 +53,8 @@ private val pages = listOf(
 
 /**
  * 首启向导：三页讲清两大卖点（行前可定制 / 行后成片）+ 隐私承诺。
- * 最后一页的主按钮不是「开始」而是「先看个示例旅程」——用户还没配 Key 之前就能摸到成品。
- * @param finish trySample=true 表示带用户直接进示例旅程
+ * 最后一页的主按钮不是「开始」而是「先看个示例行程」——用户还没配 Key 之前就能摸到成品。
+ * @param finish trySample=true 表示带用户直接进示例行程
  */
 @Composable
 fun OnboardingScreen(finish: (trySample: Boolean) -> Unit) {
@@ -126,7 +126,7 @@ fun OnboardingScreen(finish: (trySample: Boolean) -> Unit) {
                     ),
                 ) {
                     Text(
-                        if (pager.currentPage < pages.size - 1) "下一步" else "先看个示例旅程",
+                        if (pager.currentPage < pages.size - 1) "下一步" else "先看个示例行程",
                         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )

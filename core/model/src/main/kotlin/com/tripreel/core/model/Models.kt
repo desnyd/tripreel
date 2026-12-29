@@ -149,6 +149,18 @@ data class Trip(
     val meta: TripMeta = TripMeta(),
 )
 
+const val DEFAULT_DAY_START = 8 * 60
+
+/** 「HH:mm」转零点起分钟数，认不出返回 null。 */
+fun parseClock(s: String): Int? {
+    val m = Regex("^(\\d{1,2})[:：](\\d{2})$").find(s.trim()) ?: return null
+    val h = m.groupValues[1].toInt()
+    val min = m.groupValues[2].toInt()
+    return (h * 60 + min).takeIf { h < 24 && min < 60 }
+}
+
+fun formatClock(minutes: Int): String = "%02d:%02d".format(minutes / 60, minutes % 60)
+
 /**
  * 行程的规划范围与贴士。
  * - waypoints：起点与终点之间要游览/途经的城市，按游览顺序
@@ -164,6 +176,12 @@ data class TripMeta(
     val alongRoute: Boolean = false,
     /** 用户第一句原话，留档。 */
     val requirement: String? = null,
+    /** 非 null = 混合交通行程，内容是组合方式。 */
+    val transportNote: String? = null,
+    /** 每天最早出发时间（零点起分钟数）。 */
+    val dayStart: Int = DEFAULT_DAY_START,
+    /** 每天最晚到达时间；null = 不限。 */
+    val dayEnd: Int? = null,
     /** 注意事项：模型 tips + 去/返程交通提示。 */
     val tips: List<String> = emptyList(),
     /** 气候相关注意事项（雨季/台风/严寒/高原…），随气候参考一起给出。 */

@@ -32,6 +32,7 @@ import com.tripreel.app.ui.onboarding.OnboardingScreen
 import com.tripreel.app.ui.settings.SettingsScreen
 import com.tripreel.app.ui.trips.NewTripScreen
 import com.tripreel.app.ui.trips.TripListScreen
+import com.tripreel.app.ui.web.WebAccessScreen
 import java.time.LocalDate
 
 /** 外部 App（小红书/微信/相册…）分享进来的内容，落地到抄作业页预填 */
@@ -89,7 +90,7 @@ fun AppRoot(
         return
     }
 
-    // 首启「先看个示例旅程」：不用先配 Key，30 秒内让用户亲手摸到拖拽/天气/路书
+    // 首启「先看个示例行程」：不用先配 Key，30 秒内让用户亲手摸到拖拽/天气/路书
     LaunchedEffect(wantSample) {
         if (!wantSample) return@LaunchedEffect
         wantSample = false
@@ -119,9 +120,11 @@ fun AppRoot(
             onNewTrip = { prefill -> push(Dest.NewTrip(prefill)) },
             onCopyPaste = { push(Dest.CopyPaste) },
             onSettings = { push(Dest.Settings) },
+            onWeb = { push(Dest.Web) },
             onOpenFilm = { push(Dest.Film(it)) },
         )
         Dest.Footprint -> FootprintScreen(container = container, back = { pop() })
+        Dest.Web -> WebAccessScreen(container = container, back = { pop() })
         is Dest.NewTrip -> NewTripScreen(
             container = container,
             back = { pop() },

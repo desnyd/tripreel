@@ -19,10 +19,13 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
+      - name: Web page (type check, committed bundle is up to date)
+        working-directory: core/web/ui
+        run: npm ci && npm run check && npm run build && git diff --exit-code ../src/main/resources/web
       - name: Unit tests
         run: >
           sh ./gradlew --continue testDebugUnitTest
-          :core:model:test :core:domain:test :core:ai:test :core:amap:test :core:track:test
+          :core:model:test :core:domain:test :core:ai:test :core:amap:test :core:track:test :core:web:test
       - name: Debug APK
         run: sh ./gradlew :app:assembleDebug
       - name: Keep test reports on failure

@@ -18,7 +18,9 @@ object BriefDiff {
         if (old.travelers != new.travelers) add("人数")
         if (old.pace != new.pace) add("节奏")
         if (old.foodie != new.foodie) add("美食")
-        if (old.selfDriving != new.selfDriving) add("自驾")
+        if (old.selfDriving != new.selfDriving || old.mixedTransport != new.mixedTransport || old.transportNote != new.transportNote) add("交通方式")
+        if (old.departTime != new.departTime) add("出发时间")
+        if (old.arriveBy != new.arriveBy) add("最晚到达")
         if (old.preferences != new.preferences) add("偏好")
         if (old.avoid != new.avoid) add("不想去")
     }

@@ -2,6 +2,8 @@ package com.tripreel.core.data.repo
 
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
+import com.tripreel.core.model.Stop
+import com.tripreel.core.model.Trip
 import com.tripreel.core.model.TripMeta
 
 /**
@@ -29,5 +31,22 @@ interface TripStore {
     suspend fun updateTripMeta(tripId: String, meta: TripMeta) {
         val agg = loadAggregate(tripId) ?: return
         saveAggregate(agg.copy(trip = agg.trip.copy(meta = meta)))
+    }
+
+    /** 站点编辑：改增 [upserts]、删 [deleteIds]，路段整体换成 [legs]。 */
+    suspend fun editStops(tripId: String, upserts: List<Stop>, deleteIds: List<String>, legs: List<Leg>) {
+        val agg = loadAggregate(tripId) ?: return
+        val gone = deleteIds + upserts.map { it.id }
+        saveAggregate(agg.copy(stops = agg.stops.filterNot { it.id in gone } + upserts, legs = legs))
+    }
+
+    suspend fun appendDay(trip: Trip, day: Day) {
+        val agg = loadAggregate(trip.id) ?: return
+        saveAggregate(agg.copy(trip = trip, days = agg.days + day))
+    }
+
+    suspend fun setStartDate(trip: Trip, days: List<Day>) {
+        val agg = loadAggregate(trip.id) ?: return
+        saveAggregate(agg.copy(trip = trip, days = days))
     }
 }

@@ -32,6 +32,10 @@ A local-first Android travel companion: before the trip it is a serious itinerar
 
 ### Before the trip
 - **AI itinerary draft** — strict-JSON output, mandatory POI verification, pace rules; or **manual planning** with the same full pipeline
+- **Departure and arrival built in** — the plan starts from your origin and reaches your destination on the last day; daily earliest departure (default 08:00) and optional latest arrival
+- **Mixed transport** — public transport, self-drive, or a mix (e.g. fly in, rent a car for a few days, leave by high-speed rail)
+- **Ask AI to revise** — replans across all days, not just one; holiday traffic factor applied to driving time
+- **Spot guides** — on-demand AI introduction and tips per stop, saved on device
 - **Measured routes** — AMap driving / walking / public-transit (transit needs city names; graceful estimation fallback)
 - **Itinerary health check** — long-day intensity (≤750 km & ≤8 h warn), driving rest every 2 h, altitude staircase & sleep-altitude warnings, **closed days & opening hours** parsed from AMap POI data, holiday sanity
 - **Copy-homework import** — paste a guide text, share a screenshot (vision OCR), share from other apps via the system share sheet, or offline punctuation splitting; every extracted point still goes through the POI gate
@@ -45,6 +49,9 @@ A local-first Android travel companion: before the trip it is a serious itinerar
 - **Tracks** — GPX import, in-app foreground recording, or trip replay reconstruction
 - **Film studio** — live virtual-clock preview, scene tuning, BGM/narration, HEVC toggle, cancel-safe export, auto-save to gallery
 
+### In a computer browser (early)
+- View, reorder and edit trips from a browser on the same Wi-Fi, after pairing with a 6-digit code; the phone is the only server and data store ([ADR-0010](docs/adr/0010-web-companion.md)). Only partly verified on real devices.
+
 ## Architecture
 
 ```
@@ -55,12 +62,13 @@ core:domain             health-check rules, media matching, roadbook HTML, geo, 
 core:ai                 LLM provider abstraction (4 impls) + prompts/DTOs/draft conversion
 core:amap               AMap Web Service client + GCJ02↔WGS84 transform, throttling, lenient JSON
 core:track              GPX parsing, speed→vehicle inference, polyline smoothing/resampling (pure JVM)
+core:web                Browser companion: LAN HTTP server on the phone + web page (ADR-0010)
 core:media              EXIF probe (null-safe → manual fallback)
 core:film               virtual clock + camera grammar (pure functions) + overlay + MediaCodec/BGM/TTS mux ← crown jewel
 feature:map             MapLibre itinerary overview Composable (AMap raster style)
 ```
 
-Dependency rule: `app`/`feature` → `core` only, one direction. All pure logic (timeline, rules, matching, parsing) stays on the unit-testable JVM side — 233+ tests.
+Dependency rule: `app`/`feature` → `core` only, one direction. All pure logic (timeline, rules, matching, parsing) stays on the unit-testable JVM side — 420+ tests.
 
 ## Getting started
 
@@ -91,10 +99,13 @@ release_key_password=…
 ./gradlew test testDebugUnitTest      # all unit tests
 ```
 
+The web page bundle is committed, so building the app needs no Node. After editing `core/web/ui`, run `npm ci && npm run check && npm run build` there.
+
 3. In-app settings: add your AMap Web-Service key and (optionally) AI provider keys — DeepSeek / OpenAI / Anthropic / any OpenAI-compatible base URL (including LAN `http://` endpoints for local models). Keys are stored in the **AndroidKeyStore** (AES-256-GCM), on-device only.
 
 ## Privacy
 
+- The browser companion is off until you turn it on; it serves plain HTTP on your Wi-Fi only, to paired browsers, and stops after 30 idle minutes. Use it on trusted networks.
 - No account, no backend, no telemetry. All trips, media references, ledgers live in your local Room database.
 - API keys never leave the device except in direct requests to the provider you configured.
 - Nothing sensitive in the repository: `local.properties`, keystores and logs are git-ignored; the build reads them with empty defaults, so a fresh clone builds and runs in full no-AI mode.
@@ -114,7 +125,7 @@ Crash-class issues: Settings → **Export diagnostics** shares a text file (cras
 
 ## Status
 
-v1.1 — real-device export accepted; 233+ unit tests green; R8-shrunk release ≈21 MB. Roadmap: [MILESTONES.md](MILESTONES.md).
+v1.1 — real-device export accepted; 420+ unit tests green; R8-shrunk release ≈21 MB. Roadmap: [MILESTONES.md](MILESTONES.md).
 
 ## Documentation
 
@@ -122,7 +133,7 @@ v1.1 — real-device export accepted; 233+ unit tests green; R8-shrunk release �
 |---|---|
 | [GLOSSARY.md](GLOSSARY.md) | domain vocabulary — change the model here first |
 | [MILESTONES.md](MILESTONES.md) | milestones & acceptance criteria |
-| [docs/adr/](docs/adr/) | architecture decision records 0001–0007 |
+| [docs/adr/](docs/adr/) | architecture decision records 0001–0010 |
 
 ## License
 

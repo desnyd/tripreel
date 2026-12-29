@@ -1,5 +1,9 @@
 package com.tripreel.core.data.pipeline
 
+import com.tripreel.core.model.parseClock
+import com.tripreel.core.model.DEFAULT_DAY_START
+import com.tripreel.core.model.TransportMode
+import com.tripreel.core.ai.draft.mapTravelMode
 import com.tripreel.core.domain.checkup.ChinaHolidays
 import com.tripreel.core.domain.leg.LegSync
 import com.tripreel.core.model.LatLng
@@ -60,6 +64,10 @@ class ItineraryDraftService(
         val pace: PaceMode = PaceMode.Normal,
         val foodie: Boolean = false,
         val selfDriving: Boolean = false,
+        /** 非 null = 混合交通。 */
+        val mixedNote: String? = null,
+        val departTime: String = "08:00",
+        val arriveBy: String = "",
         val avoid: List<String> = emptyList(),
         /** 起点与终点之间要游览/途经的城市，按游览顺序（可带每城天数）。 */
         val via: List<CityVisit> = emptyList(),
@@ -102,7 +110,7 @@ class ItineraryDraftService(
         val t0 = System.currentTimeMillis()
         onStage("联系模型（长行程要 1-3 分钟；思考型模型更久，可点取消）…")
         val scope = req.scope()
-        val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid, scope)
+        val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid, scope, req.mixedNote, req.departTime, req.arriveBy)
         val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, listOfNotNull(req.extraPrefs, holidayNote(req.startDate, req.days)).joinToString("；").ifBlank { null }, scope)
         val raw = try {
             llm.completeJson(
@@ -151,10 +159,12 @@ class ItineraryDraftService(
         }
         val conv = convertDraft(draft, req.tripId, if (amapOn) amapResolver() else PoiResolver { _, _ -> null }, req.selfDriving)
         var agg = toAggregate(conv, req)
-        // 终点城市不安排景点时，也要有最后一个景点回终点的这段路
-        val end = req.destination
-        val endCoord = if (amapOn && !req.destinationHasStops && end.isNotBlank()) softly { amap.geocodeCity(end) }?.location else null
-        agg = finishRoute(agg, end.takeIf { !req.destinationHasStops && it.isNotBlank() }, endCoord)
+        // 从出发地出发、最后一天到达终点，这两段路必须算进行程
+        suspend fun coordOf(city: String) = if (amapOn && city.isNotBlank()) softly { amap.geocodeCity(city) }?.location else null
+        agg = finishRoute(
+            agg, coordOf(req.origin), coordOf(req.destination),
+            draft.originTravel?.toFirst?.mode, draft.originTravel?.fromLast?.mode,
+        )
         // 先实测再入库：中途取消就什么都没写，不会留下半成品行程
         val (measured, summary) = if (amapOn) {
             onStage("逐段路线实测（段多时约 1 分钟）…")
@@ -193,6 +203,9 @@ class ItineraryDraftService(
             pace = b.pace,
             foodie = b.foodie,
             selfDriving = b.selfDriving,
+            mixedNote = b.transportNote.takeIf { b.mixedTransport },
+            departTime = b.departTime,
+            arriveBy = b.arriveBy,
             avoid = b.avoid,
             via = b.via,
             originHasStops = b.originHasStops,
@@ -201,17 +214,24 @@ class ItineraryDraftService(
             requirement = b.requirement,
         )
 
-        /** 补上「抵达终点」一站（[arriveAt] 非空时），并按住宿、终点重排路段。 */
-        fun finishRoute(agg: TripAggregate, arriveAt: String?, coord: LatLng?): TripAggregate {
-            var stops = agg.stops
-            val last = agg.days.maxByOrNull { it.index }
-            if (arriveAt != null && last != null) {
-                // 当天要回终点，模型顺手写的末晚住宿不要了
-                stops = stops.filterNot { it.dayId == last.id && it.type == StayType.Hotel }
-                val order = (stops.filter { it.dayId == last.id }.maxOfOrNull { it.order } ?: -1) + 1
-                stops = stops + LegSync.arrivalStop("${agg.trip.id}-arrive", last.id, order, arriveAt, coord)
+        /** 补上出发和到达两站，并按住宿、起终点重排路段。 */
+        fun finishRoute(
+            agg: TripAggregate, originCoord: LatLng?, destCoord: LatLng?,
+            departMode: String? = null, arriveMode: String? = null,
+        ): TripAggregate {
+            val stops = LegSync.withEndpoints(agg.trip, agg.days, agg.stops, originCoord, destCoord)
+            val byId = stops.associateBy { it.id }
+            val legs = LegSync.resync(agg.days, stops, agg.legs).map { leg ->
+                // 出发、到达两段以模型说的交通方式为准（飞过去/高铁回），没说才按距离猜
+                val raw = when {
+                    byId[leg.fromStopId]?.let(LegSync::isDeparture) == true -> departMode
+                    byId[leg.toStopId]?.let(LegSync::isArrival) == true -> arriveMode
+                    else -> null
+                }
+                val mode = raw?.let(::mapTravelMode)?.takeIf { it != TransportMode.Other }
+                if (mode == null) leg else leg.copy(mode = mode)
             }
-            return agg.copy(stops = stops, legs = LegSync.resync(agg.days, stops, agg.legs))
+            return agg.copy(stops = stops, legs = legs)
         }
 
         /** 行程落在节假日时提醒模型给车程留余量。 */
@@ -238,8 +258,11 @@ class ItineraryDraftService(
                     destinationHasStops = req.destinationHasStops,
                     alongRoute = req.alongRoute,
                     requirement = req.requirement,
+                    transportNote = req.mixedNote,
+                    dayStart = parseClock(req.departTime) ?: DEFAULT_DAY_START,
+                    dayEnd = parseClock(req.arriveBy),
                 ),
-            )
+            ).copy(transportMode = if (req.selfDriving || req.mixedNote != null) TransportMode.Car else TransportMode.HighspeedRail)
             val start = req.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             val days = skeleton.days.map { sd ->
                 Day(
@@ -455,4 +478,4 @@ class WeatherService(
         const val MAX_CLIMATE_QUERIES = 40
         const val MAX_CLIMATE_NOTES = 4
     }
-}
+}

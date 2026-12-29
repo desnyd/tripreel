@@ -11,13 +11,13 @@ object ItineraryPrompts {
 
     fun paceRules(pace: PaceMode): String = when (pace) {
         PaceMode.Leisure ->
-            "节奏=休闲：每天最多2个景点，08:30出发，午餐12:00-13:00，18:00前结束当日行程；" +
+            "节奏=休闲：每天最多2个景点，午餐12:00-13:00，傍晚结束当日行程；" +
                 "选点优先平坦、步行少、有观光车/索道的景区，适合带老人小孩。"
         PaceMode.Normal ->
-            "节奏=正常：每天3-4个景点，08:00出发，21:00前结束。"
+            "节奏=正常：每天3-4个景点。"
         PaceMode.Blitz ->
-            "节奏=特种兵：每天5个以上景点，07:00出发，午餐压缩到12:00-12:30（可在路上吃），" +
-                "可安排夜游，22:00前结束。优先选开放时间早、彼此距离近的景点，宁可砍长途。"
+            "节奏=特种兵：每天5个以上景点，午餐压缩到12:00-12:30（可在路上吃），" +
+                "可安排夜游。优先选开放时间早、彼此距离近的景点，宁可砍长途。"
     }
 
     /**
@@ -31,16 +31,25 @@ object ItineraryPrompts {
         selfDriving: Boolean,
         avoid: List<String>,
         scope: RouteScope? = null,
+        /** 非 null = 混合交通（优先于 selfDriving），内容是用户说的组合方式。 */
+        mixedNote: String? = null,
+        departTime: String = "08:00",
+        /** 空 = 用户没限定。 */
+        arriveBy: String = "",
     ): String = buildString {
         append("你是资深中文旅行规划师。只输出纯JSON，不输出任何其他文字、不用markdown代码围栏。\n")
         append("字符串值内禁止使用ASCII双引号，需要引用时用「」。\n")
         append(paceRules(pace)).append('\n')
-        append(if (selfDriving) {
+        append(if (mixedNote != null) {
+            "交通方式=混合：按段选择，mode如实填写。长途用flight/highspeed/train；租车自驾的区间内各段一律填car，景点填parking；" +
+                "其余城市用公共交通，填transit。租车区间外不要用car。在tips里写清哪天哪里取车、哪天哪里还车。" +
+                "origin_travel填从出发地去和最后到终点实际用的交通方式。用户的安排：${mixedNote.ifBlank { "由你按路线决定哪段飞机/高铁、哪段自驾" }}"
+        } else if (selfDriving) {
             "交通方式=自驾：每个景点填parking（停车场建议），transit留null。"
         } else {
             "交通方式=公共交通：每个景点填transit（如何到达），parking留null。"
         }).append('\n')
-        if (selfDriving) {
+        if (selfDriving && mixedNote == null) {
             append("全程自驾（优先级高于下面的高铁/飞机建议）：arrive_from_prev、origin_travel、travel_to_next的mode一律填car，里程时长按开车估算；")
             append("tips不写高铁、火车、购票内容。长途日请拆分，单日驾驶尽量不超过8小时。\n")
         }
@@ -69,9 +78,12 @@ object ItineraryPrompts {
             }
             if (scope.alongRoute) append("G. 沿途顺路景点：相邻城市之间的路上，挑绕行不超过30分钟的景点放进交通当天，并在tips里说明为什么顺路；\n")
         }
+        append("整体编排：先通盘分配所有天数再排每天。尽量覆盖各地精华，每天车程均衡、尽量不超过5小时；尽量不在天黑后开车（19:30前结束路程），夜景类景点除外；每天最早${departTime}出发，任何一天的出发和首个安排都不得早于它；")
+        if (arriveBy.isNotBlank()) append("硬性要求：每天最晚${arriveBy}到达当晚住宿或终点（包括夜景和最后一天返程），宁可少排景点；")
+        append("第一天${departTime}从出发地出发，第一个景点start_time=出发时间+路上耗时；最后一天必须到达终点。\n")
         append("铁律：\n")
         append("1. 第一天第一个景点的start_time不得早于origin_travel.to_first.arrive；")
-        append("2. 最后一天origin_travel.from_last.arrive不得晚于19:30（据此倒推最后一个景点结束时间）；")
+        append("2. 最后一天origin_travel.from_last.arrive不得晚于${arriveBy.ifBlank { "19:30" }}（据此倒推最后一个景点结束时间）；")
         append("3. 每天最后一个景点的travel_to_next=null；")
         append("4. ticket.child=null表示儿童免费，不是未知；")
         append("5. annual_pass只有高度确信才填true/false，否则一律null，绝不猜测；")

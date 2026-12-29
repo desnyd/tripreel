@@ -7,7 +7,7 @@ import android.content.SharedPreferences
  * 目的是让用户自己（或试用的朋友）看到「一句话分析 → 确认生成 → 生成成功 → 打开编辑 → 导出路书」卡在哪一步。
  */
 enum class FunnelEvent(val label: String) {
-    SampleOpened("体验示例旅程"),
+    SampleOpened("体验示例行程"),
     Analyzed("一句话分析"),
     Confirmed("确认并生成"),
     DraftOk("生成成功"),

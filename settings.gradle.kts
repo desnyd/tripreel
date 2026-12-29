@@ -39,6 +39,7 @@ include(":feature:map")      // MapLibre GL 画面：行程总览地图（M1）�
 include(":core:media")        // 媒体导入：EXIF 读取、MediaStore 选择、手动上传兜底
 include(":core:track")        // 轨迹：GPX 解析、速度→载具推断、重采样（JVM，可单测）
 include(":core:film")         // 虚拟时钟时间轴 + 运镜语法 + 离屏合成 + MediaCodec 导出
+include(":core:web")          // 浏览器版：手机上的 HTTP 服务 + 网页（JVM，可单测，ADR-0010）
 // TODO(M1): include(":feature:planner")  // 行前：AI 起草/编辑/体检/打包清单/路书导出
 // TODO(M1): include(":feature:importer") // 抄作业导入：文本/截图 → POI 候选 → 校验上地图
 // TODO(M2): include(":feature:media")    // 行后：照片归类/挂接 UI

@@ -79,7 +79,7 @@ fun FootprintScreen(container: AppContainer, back: () -> Unit) {
     val context = LocalContext.current
 
     LaunchedEffect(trips) {
-        aggs = trips.mapNotNull { runCatching { container.repo.loadAggregate(it.id) }.getOrNull() }
+        aggs = trips.filter { it.id != com.tripreel.app.data.SampleTrip.ID }.mapNotNull { runCatching { container.repo.loadAggregate(it.id) }.getOrNull() }
     }
 
     val stat: FootprintStat = remember(aggs, pins) {
@@ -133,7 +133,7 @@ fun FootprintScreen(container: AppContainer, back: () -> Unit) {
                         }
                         Text(
                             buildString {
-                                append("${stat.tripCount} 段旅程")
+                                append("${stat.tripCount} 段行程")
                                 if (range.isNotEmpty()) append(" · $range")
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -157,7 +157,7 @@ fun FootprintScreen(container: AppContainer, back: () -> Unit) {
             } else if (aggs.isEmpty()) {
                 item {
                     Text(
-                        "还没有行程——先创建一段旅程，去过的城市会自动点亮在这里。",
+                        "还没有行程——先创建一段行程，去过的城市会自动点亮在这里。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -282,7 +282,7 @@ private fun renderFootprintCard(stat: FootprintStat): Bitmap {
     val range = listOfNotNull(stat.firstDate, stat.lastDate).let {
         if (it.size == 2 && it[0] != it[1]) "${it[0]} → ${it[1]}" else it.firstOrNull() ?: ""
     }
-    c.drawText("${stat.tripCount} 段旅程" + if (range.isNotEmpty()) " · $range" else "", 90f, y, sub)
+    c.drawText("${stat.tripCount} 段行程" + if (range.isNotEmpty()) " · $range" else "", 90f, y, sub)
 
     y += 150f
     val big = Paint().apply { isAntiAlias = true; color = accent; textSize = 120f; typeface = Typeface.create("sans-serif-black", Typeface.BOLD) }

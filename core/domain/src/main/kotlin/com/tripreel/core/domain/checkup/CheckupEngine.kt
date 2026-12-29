@@ -1,5 +1,7 @@
 package com.tripreel.core.domain.checkup
 
+import com.tripreel.core.model.StayType
+import com.tripreel.core.model.formatClock
 import com.tripreel.core.model.CheckupFinding
 import com.tripreel.core.model.CheckupLevel
 import com.tripreel.core.model.Leg
@@ -61,9 +63,22 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
             findings += checkAltitude(d, priorSleeps)
             findings += checkHoliday(d, input.holidayCalendar)
             findings += checkBusinessHours(d)
+            findings += listOfNotNull(checkDayEnd(d, input.trip.meta.dayEnd))
             priorSleeps += d.sleepAltitudeM
         }
         return findings
+    }
+
+    /** 用户设了最晚到达时间：这天排到更晚就提醒。 */
+    private fun checkDayEnd(d: DayCheckInput, limit: Int?): CheckupFinding? {
+        limit ?: return null
+        val end = d.stops.filter { it.type != StayType.Hotel }.mapNotNull { it.endMinutes ?: it.startMinutes }.maxOrNull() ?: return null
+        if (end <= limit) return null
+        return CheckupFinding(
+            CheckupLevel.Yellow, RuleDayEnd,
+            "这天排到 ${formatClock(end)}，超过你设的最晚到达 ${formatClock(limit)}",
+            dayId = d.day.id,
+        )
     }
 
     /** 单日里程/时长/休息节奏（改一处重测一段的粒度 = 本函数）。 */
@@ -238,6 +253,7 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
 
     companion object {
         const val RuleNoRoute = "NO_MEASURED_ROUTE"
+        const val RuleDayEnd = "DAY_END_LATE"
         const val RuleLongDay = "DAY_TOO_HEAVY"
         const val RuleDriveHours = "DRIVE_HOURS"
         const val RuleRestRhythm = "REST_RHYTHM"

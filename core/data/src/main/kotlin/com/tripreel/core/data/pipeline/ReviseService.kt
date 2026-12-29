@@ -1,5 +1,6 @@
 package com.tripreel.core.data.pipeline
 
+import com.tripreel.core.model.formatClock
 import com.tripreel.core.ai.LlmProvider
 import com.tripreel.core.ai.draft.ResolvedPoi
 import com.tripreel.core.ai.draft.parseClock
@@ -10,6 +11,7 @@ import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.ChinaHolidays
 import com.tripreel.core.domain.geo.Geo
 import com.tripreel.core.domain.guide.OnTrip
+import com.tripreel.core.domain.leg.LegSync
 import com.tripreel.core.model.LatLng
 import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
@@ -79,7 +81,8 @@ class Revision(
         fun insert(s: Stop, after: String?) {
             val list = lists[s.dayId] ?: return
             val at = when (after) {
-                null -> list.size
+                // 当晚住宿和「抵达终点」仍排在最后
+                null -> list.indexOfLast { it.type != StayType.Hotel && !LegSync.isArrival(it) } + 1
                 "start" -> 0
                 else -> list.indexOfFirst { it.id == (refs[after] ?: after) }.let { if (it < 0) list.size else it + 1 }
             }
@@ -146,7 +149,7 @@ class ReviseService(private val llm: LlmProvider, private val amap: AMapClient) 
     suspend fun propose(agg: TripAggregate, history: List<String>, instruction: String, ctx: AskContext): Revision {
         val refs = LinkedHashMap<String, String>()
         val outline = buildString {
-            append("行程：${agg.trip.name}，${agg.trip.travelers} 人，主要交通：${agg.trip.transportMode.label}\n")
+            append("行程：${agg.trip.name}，${agg.trip.travelers} 人，${agg.trip.meta.transportNote?.let { "混合交通（${it.ifBlank { "部分自驾、部分飞机高铁" }}），按段保持原方式，不要统一改成一种" } ?: "主要交通：${agg.trip.transportMode.label}"}\n")
             for (d in agg.days.sortedBy { it.index }) {
                 append("Day ${d.index} ${d.date.orEmpty()} ${d.city.orEmpty()}")
                 d.weather?.let { w -> append(" ${w.text} ${listOfNotNull(w.lowC, w.highC).joinToString("~")}℃" + if (w.isClimateReference) "（往年气候，非预报）" else "") }
@@ -155,12 +158,23 @@ class ReviseService(private val llm: LlmProvider, private val amap: AMapClient) 
                 for (s in agg.stops.filter { it.dayId == d.id }.sortedBy { it.order }) {
                     val ref = "s${refs.size + 1}"
                     refs[ref] = s.id
+                    agg.legs.firstOrNull { it.toStopId == s.id }?.let { leg ->
+                        val g = leg.actual ?: leg.planned
+                        val min = g?.durationMin
+                        val km = g?.distanceKm
+                        if (min != null && km != null) append("    ↓${leg.mode.label} ${"%.1f".format(min / 60)}小时 ${km.toInt()}公里\n")
+                    }
                     append("  $ref ${clock(s.startMinutes)}-${clock(s.endMinutes)} ${s.name}\n")
                 }
             }
         }
         val user = buildString {
             append(outline)
+            append("出发地：${agg.trip.origin.orEmpty()}；终点：${agg.trip.destination.orEmpty()}（最后一天必须到达）\n")
+            append("作息：每天最早 ${formatClock(agg.trip.meta.dayStart)} 出发")
+            agg.trip.meta.dayEnd?.let { append("，最晚 ${formatClock(it)} 到达住宿或终点（硬性要求）") }
+            append("\n")
+            agg.trip.meta.requirement?.toString()?.takeIf { it.isNotBlank() }?.let { append("用户最初的要求：$it\n") }
             append(situation(agg, refs, ctx))
             if (history.isNotEmpty()) append("之前的对话（已应用的修改已反映在上面的行程里）：\n${history.takeLast(10).joinToString("\n")}\n")
             append("用户现在说：$instruction\n请按 JSON 格式输出。")
@@ -231,6 +245,9 @@ class ReviseService(private val llm: LlmProvider, private val amap: AMapClient) 
             "用户位置未知就用最相关地点的 s 编号。推荐附近的店只能从查询结果里选，不许凭记忆编店名、距离、价格。\n" +
             "规则：只输出需要改动的操作；id 用行程里的 s 编号；after 填某个 s 编号表示放在它后面，填 start 表示当天最前，null 表示不调整位置（add 时放当天末尾）；" +
             "update 里不改的字段填 null；name 用可地图检索的正式地名；改动后注意顺延同一天其他地点的时间。" +
+            "改行程时要通盘考虑全部天数，不要只改一天：增删一个地点后，按地理顺路重新分配后面各天的地点（用 update 的 day/after 跨天移动）并调整时间；" +
+            "优先保住各地的精华景点，实在排不下才删次要的并在 reply 里说明；每天车程尽量均衡、不超过5小时；尽量不在天黑后开车（19:30 前结束路程），夜景类景点除外；" +
+            "「从…出发」「抵达…」是起终点，不要删改。" +
             "reply 用简短中文回答或说明你做了什么，可结合现在时间、天气和距离，拿不准就直说；用户只是提问时 ops 为空数组，但如果建议去某个新地方，可以同时给出 ops 让用户一键采纳；要求增减天数/改交通方式时，ops 为空并说明需手动操作。"
     }
 }

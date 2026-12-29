@@ -73,7 +73,7 @@ internal suspend fun buildDayMaps(container: AppContainer, a: TripAggregate): Ma
 private fun fmt6(v: Double): String = String.format(java.util.Locale.US, "%.6f", v)
 
 /**
- * 旅程回放预览图。GL 地图嵌 AlertDialog 必黑（弹窗窗口 TextureView 拿不到 Surface，
+ * 行程回放预览图。GL 地图嵌 AlertDialog 必黑（弹窗窗口 TextureView 拿不到 Surface，
  * 与影片导出白片同根），改高德静态图；无 Key/抓取失败退纸感示意线（纯 Canvas 离线可看）。
  */
 @Composable
@@ -205,7 +205,7 @@ private fun decimate(pts: List<LatLng>, maxN: Int): List<LatLng> {
     return out
 }
 
-/** 旅程回放向导：按天站序、站间实测>规划路线拼一条完整轨迹（无 GPX 也能让影片沿真实线走）。 */
+/** 行程回放向导：按天站序、站间实测>规划路线拼一条完整轨迹（无 GPX 也能让影片沿真实线走）。 */
 internal fun buildWizardTrack(a: TripAggregate): Track? {
     val stopsByDay = a.stops.groupBy { it.dayId }
     val legBetween = a.legs.associateBy { it.fromStopId }
@@ -223,7 +223,7 @@ internal fun buildWizardTrack(a: TripAggregate): Track? {
     }
     if (pts.size < 2) return null
     val dist = pts.zipWithNext { x, y -> Geo.haversineKm(x.coord, y.coord) }.sum()
-    return Track(name = "旅程回放", points = pts, distanceKm = dist, movingAvgKmh = null)
+    return Track(name = "行程回放", points = pts, distanceKm = dist, movingAvgKmh = null)
 }
 
 internal fun shareRoadbook(context: Context, tripId: String, html: String) {

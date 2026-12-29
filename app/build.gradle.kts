@@ -80,6 +80,7 @@ dependencies {
     implementation(project(":core:amap"))
     implementation(project(":core:media"))
     implementation(project(":core:film"))
+    implementation(project(":core:web"))
     implementation(project(":feature:map"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 

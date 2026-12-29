@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 在电脑上看行程（ADR-0010）：同一 WiFi 下的网页服务。系统要求 connectedDevice 类型同时声明 CHANGE_NETWORK_STATE -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 每日提醒闹钟在系统重启后会丢，开机要重排 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -73,6 +78,21 @@
             android:name=".tracker.TrackRecorderService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <service
+            android:name=".web.WebAccessService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service
+            android:name=".web.WebAccessTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_share"
+            android:label="在电脑上看"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- HTML 路书分享（不申请存储权限） -->
         <provider

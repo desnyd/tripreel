@@ -123,6 +123,23 @@ class LegSyncTest {
     }
 
     @Test
+    fun `给了起终点就补出发和到达 出发时间按首站倒推`() {
+        val days = listOf(com.tripreel.core.model.Day(id = "d1", tripId = "t", index = 1))
+        val trip = com.tripreel.core.model.Trip(id = "t", name = "n", origin = "上海", destination = "杭州", days = 1)
+        val spot = com.tripreel.core.model.Stop(
+            id = "a", dayId = "d1", order = 1, name = "灵山", type = com.tripreel.core.model.StayType.Attraction,
+            coord = com.tripreel.core.model.LatLng(31.4, 120.1), startMinutes = 600,
+        )
+        val stops = LegSync.withEndpoints(trip, days, listOf(spot), com.tripreel.core.model.LatLng(31.2, 121.5), com.tripreel.core.model.LatLng(30.25, 120.15))
+        assertEquals(listOf("从上海出发", "灵山", "抵达杭州"), stops.sortedBy { it.order }.map { it.name })
+        assertEquals(stops, LegSync.withEndpoints(trip, days, stops, null, null))
+        val legs = LegSync.resync(days, stops, emptyList()).map {
+            it.copy(planned = com.tripreel.core.model.RouteGeometry(com.tripreel.core.model.RouteSource.Planned, emptyList(), 150.0, 120.0))
+        }
+        assertEquals(480, LegSync.timedArrivals(stops, legs, days).first(LegSync::isDeparture).startMinutes)
+    }
+
+    @Test
     fun `节假日首日末日最堵 平日不加`() {
         val f = com.tripreel.core.domain.checkup.ChinaHolidays::trafficFactor
         assertEquals(listOf(1.3, 1.5, 1.2, 1.4, 1.0), listOf("2027-04-30", "2027-05-01", "2027-05-03", "2027-05-05", "2027-05-12").map { f(it) })

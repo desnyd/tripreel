@@ -43,6 +43,10 @@ object BriefCodec {
         put("pace", b.pace.name.lowercase())
         put("foodie", b.foodie)
         put("self_driving", b.selfDriving)
+        put("mixed_transport", b.mixedTransport)
+        put("transport_note", b.transportNote)
+        put("depart_time", b.departTime)
+        put("arrive_by", b.arriveBy)
         put("preferences", b.preferences)
         put("avoid", buildJsonArray { b.avoid.forEach { add(JsonPrimitive(it)) } })
     }
@@ -98,6 +102,10 @@ object BriefCodec {
             pace = text(o, "pace")?.let(::pace) ?: base.pace,
             foodie = bool(o, "foodie") ?: base.foodie,
             selfDriving = bool(o, "self_driving") ?: base.selfDriving,
+            mixedTransport = bool(o, "mixed_transport") ?: base.mixedTransport,
+            transportNote = text(o, "transport_note") ?: base.transportNote,
+            departTime = text(o, "depart_time") ?: base.departTime,
+            arriveBy = text(o, "arrive_by") ?: base.arriveBy,
             preferences = text(o, "preferences") ?: base.preferences,
             avoid = avoid,
         )
@@ -140,8 +148,11 @@ object BriefPrompts {
         append("7. pace 只能是 leisure（悠闲/带老人小孩/不赶）| normal | blitz（特种兵/打卡/赶）。\n")
         append("8. reply：2-4句中文。先用一句话复述你对路线和重点的理解；再列出真正影响行程且还没确定的点（最多3个，用问句，如出发日期、几个人、是否自驾）；")
         append("全都清楚就说「需求清楚了，确认后我就开始规划」。不要寒暄，不要把整张表再念一遍。\n")
+        append("9. 全程自驾→self_driving=true；全程公共交通→两个都false；部分路段自驾、部分飞机/高铁（如飞过去租车玩几天再高铁走）→mixed_transport=true、self_driving=false，并把组合方式写进transport_note。\n")
+        append("10. 用户说美食是重点/爱吃/想吃遍当地 → foodie=true。\n")
+        append("11. depart_time=每天最早出发时间（HH:MM，默认08:00）；arrive_by=每天最晚到达时间（HH:MM，没说填空串）。用户说「早上9点出发」「晚上8点前到」就填。\n")
         append("JSON结构：")
-        append("""{"reply":"","brief":{"origin":"","destination":"","via":[{"name":"","days":null}],"origin_has_stops":false,"destination_has_stops":true,"along_route":false,"days":3,"start_date":"","travelers":2,"pace":"normal","foodie":false,"self_driving":false,"preferences":"","avoid":[]}}""")
+        append("""{"reply":"","brief":{"origin":"","destination":"","via":[{"name":"","days":null}],"origin_has_stops":false,"destination_has_stops":true,"along_route":false,"days":3,"start_date":"","travelers":2,"pace":"normal","foodie":false,"self_driving":false,"mixed_transport":false,"transport_note":"","depart_time":"08:00","arrive_by":"","preferences":"","avoid":[]}}""")
     }
 
     fun user(current: TripBrief, userText: String): String =

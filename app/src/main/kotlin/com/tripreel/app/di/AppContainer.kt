@@ -14,6 +14,8 @@ import com.tripreel.app.analytics.LocalFunnel
 import com.tripreel.app.film.FilmExports
 import com.tripreel.app.jobs.DraftJobs
 import com.tripreel.app.ui.booking.BookingFiles
+import com.tripreel.app.ui.editor.softly
+import com.tripreel.app.web.PhoneWebBackend
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.CoordTransform
 import com.tripreel.core.amap.OkHttpAMapClient
@@ -21,6 +23,7 @@ import com.tripreel.core.data.db.RoomAmapCache
 import com.tripreel.core.data.db.TripDatabase
 import com.tripreel.core.data.pipeline.ItineraryDraftService
 import com.tripreel.core.data.pipeline.RouteMeasureService
+import com.tripreel.core.data.pipeline.TripEditor
 import com.tripreel.core.data.pipeline.WeatherService
 import com.tripreel.core.data.repo.TripRepository
 import com.tripreel.core.data.repo.TripSettings
@@ -28,7 +31,12 @@ import com.tripreel.core.data.secret.AndroidKeystoreApiKeyStore
 import com.tripreel.core.data.secret.ApiKeyStore
 import com.tripreel.core.model.LatLng
 import com.tripreel.core.model.Stop
+import com.tripreel.core.web.FileWebDeviceStore
+import com.tripreel.core.web.MapKey
+import com.tripreel.core.web.WebAuth
+import java.io.File
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +113,16 @@ class AppContainer(app: Application) {
 
     val measure = RouteMeasureService(amap, { LocalDate.now().toString() }, keyAvailable = { amapConfigured() })
 
+    private val editors = ConcurrentHashMap<String, TripEditor>()
+
+    /** 这个行程的编辑入口。App 和网页拿到的是同一个，两边同时改也会排队。 */
+    fun editor(tripId: String): TripEditor = editors.computeIfAbsent(tripId) {
+        TripEditor(
+            tripId, repo, appScope, canMeasure = { amapConfigured() }, cityCoord = { city -> if (amapConfigured()) amap.geocodeCity(city)?.location else null },
+            measureTrip = { measure.measureTrip(repo, tripId) },
+        )
+    }
+
     /** 领域坐标 WGS-84 → 高德/GCJ 出口（地图与导出用）。 */
     val toGcj: (LatLng) -> LatLng = { CoordTransform.wgs84ToGcj02(it) }
 
@@ -135,6 +153,20 @@ class AppContainer(app: Application) {
     fun setRemindersEnabled(enabled: Boolean) { cfg.edit().putBoolean("reminders", enabled).apply() }
 
     val filmExports = FilmExports()
+
+    val webBackend by lazy {
+        PhoneWebBackend(
+            repo, { repo.watchTrips().first() }, ::editor, amap, ::amapConfigured,
+            readMapKey = { keyStore.get(KEY_AMAP_JS)?.takeIf { it.isNotBlank() }?.let { MapKey(it, keyStore.get(KEY_AMAP_JS_CODE).orEmpty()) } },
+            onDateChanged = { id -> appScope.launch { softly { weather.refreshDetailed(id) } } },
+            spotGuide = { stop, city, generate ->
+                withContext(Dispatchers.Main.immediate) { if (generate) spotGuide(stop, city, false) else savedGuide(stop, city) }
+            },
+        )
+    }
+
+    /** 浏览器版的配对记录。放 noBackup 目录：换了手机要重新配对，授权不跟着备份走。 */
+    val webAuth by lazy { WebAuth(FileWebDeviceStore(File(appCtx.noBackupFilesDir, "web_devices.json"))) }
 
     /** 旧 SharedPreferences 里的行程设置搬进库（只搬还存在的行程；搬完删键，下次启动什么都不做）。 */
     fun migrateLegacyTripSettings() {
@@ -257,6 +289,8 @@ class AppContainer(app: Application) {
 
     companion object {
         const val KEY_AMAP = "amap"
+        const val KEY_AMAP_JS = "amap_js"
+        const val KEY_AMAP_JS_CODE = "amap_js_code"
 
         /** 本 App 曾经的默认值、现已被供应商下线的模型名。 */
         internal val RETIRED_MODELS = setOf("claude-3-5-haiku-latest", "claude-3-5-haiku-20241022")

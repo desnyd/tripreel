@@ -2,6 +2,7 @@
 
 package com.tripreel.app.ui.editor
 
+import com.tripreel.app.ui.common.DayTimesRow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -53,7 +56,6 @@ import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.AltitudeTable
 import com.tripreel.core.domain.guide.NextStep
 import com.tripreel.core.domain.guide.StepKind
-import com.tripreel.core.domain.leg.LegSync
 import com.tripreel.core.domain.leg.StopLayout
 import com.tripreel.core.domain.weather.ClothingAdvice
 import com.tripreel.core.model.CheckupFinding
@@ -139,7 +141,7 @@ internal fun PlanTab(
         collapsed = collapsed - dayId
         rows = rowsOf(a, collapsed)
         // 天头前面的固定卡片数：下一步、按钮区，加上可能有的示例、检查、贴士
-        val head = 2 + listOf(tripId == SampleTrip.ID, findings != null, guideLines != null).count { it }
+        val head = 3 + listOf(tripId == SampleTrip.ID, findings != null, guideLines != null).count { it }
         val at = rows.indexOfFirst { it.key == "day-$dayId" }
         if (at >= 0) scope.launch { lazyState.scrollToItem(head + at) }
     }
@@ -166,7 +168,7 @@ internal fun PlanTab(
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                         Column(Modifier.padding(14.dp), Arrangement.spacedBy(4.dp)) {
-                            Text("🎁 这是一份示例旅程，随便玩", style = MaterialTheme.typography.titleSmall)
+                            Text("🎁 这是一份示例行程，随便玩", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "① 长按地点左侧的把手，拖到别的位置甚至别的天——路线会自动重算\n" +
                                     "② 点右上角 ⋮ →「导出路书」，看分享出去的样子\n" +
@@ -191,6 +193,8 @@ internal fun PlanTab(
                     OutlinedButton(onClick = { vm.openOffline() }, modifier = Modifier.weight(1f)) { Text("📥 没网也能用") }
                 }
             }
+
+            item { DayTimesRow(a.trip.meta.dayStart, a.trip.meta.dayEnd, vm::setDayTimes) }
 
             findings?.let { list -> item { FindingsCard(list, a.days) } }
 
@@ -243,7 +247,10 @@ internal fun PlanTab(
                                         .padding(vertical = 8.dp),
                                 )
                                 if (a.days.size > 1) {
-                                    TextButton(onClick = { if (dayStops == 0) vm.deleteDay(d) else deletingDay = d }) { Text("删除这天") }
+                                    TextButton(
+                                        onClick = { if (dayStops == 0) vm.deleteDay(d) else deletingDay = d },
+                                        modifier = Modifier.semantics { contentDescription = "删除这天" },
+                                    ) { Text("−", style = MaterialTheme.typography.titleLarge) }
                                 }
                                 TextButton(onClick = { onAddStop(d.id) }) { Text("＋ 加地点") }
                             }
@@ -296,10 +303,6 @@ internal fun PlanTab(
             }
 
             item {
-                val end = a.trip.destination?.takeIf { it.isNotBlank() }
-                if (end != null && a.stops.isNotEmpty() && a.stops.none(LegSync::isArrival)) {
-                    TextButton(onClick = { vm.addArrival() }, modifier = Modifier.fillMaxWidth()) { Text("＋ 补上到终点「$end」的路程") }
-                }
                 TextButton(onClick = { vm.addDay() }, modifier = Modifier.fillMaxWidth()) { Text("＋ 再加一天") }
             }
         }

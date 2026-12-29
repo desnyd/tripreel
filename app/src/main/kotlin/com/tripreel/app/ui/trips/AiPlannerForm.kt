@@ -2,6 +2,10 @@
 
 package com.tripreel.app.ui.trips
 
+import com.tripreel.core.model.parseClock
+import com.tripreel.core.model.formatClock
+import com.tripreel.core.model.DEFAULT_DAY_START
+import com.tripreel.app.ui.common.DayTimesRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -80,7 +84,7 @@ private val EXAMPLES = listOf(
 )
 
 /** 折进「更多设置」的字段：AI 改到它们时自动展开，别让用户错过变化。 */
-private val LOW_FREQUENCY_FIELDS = setOf("节奏", "美食", "自驾", "偏好", "不想去")
+private val LOW_FREQUENCY_FIELDS = setOf("节奏", "偏好", "不想去")
 
 // 需求聊到一半去设置填 Key，或 App 被系统回收，回来都接着聊
 private val BriefSaver = Saver<TripBrief, String>(save = { TripBriefJson.encode(it) }, restore = { TripBriefJson.decode(it) })
@@ -197,7 +201,7 @@ fun AiPlannerForm(
     // ---- 2. 需求卡：分析后（或用户主动要填表）才出现 ----
     val cardVisible = chat.isNotEmpty() || formOpen || brief.origin.isNotBlank() || brief.destination.isNotBlank()
     if (!cardVisible) {
-        TextButton(onClick = { formOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("不想打字？直接填表 ▸") }
+        TextButton(onClick = { formOpen = true }, modifier = Modifier.fillMaxWidth()) { Text("跳过描述，逐项设置 ▸") }
         return
     }
     warnings.forEach { Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -353,18 +357,33 @@ private fun BriefCard(
                 if (brief.startDate != null) TextButton(onClick = { edit { it.copy(startDate = null) } }) { Text("清除") }
             }
 
+            DayTimesRow(parseClock(brief.departTime) ?: DEFAULT_DAY_START, parseClock(brief.arriveBy)) { s, e ->
+                edit { it.copy(departTime = formatClock(s), arriveBy = e?.let(::formatClock).orEmpty()) }
+            }
+
+            Text("交通方式", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!brief.selfDriving && !brief.mixedTransport, { edit { it.copy(selfDriving = false, mixedTransport = false) } }, label = { Text("公共交通") })
+                FilterChip(brief.selfDriving, { edit { it.copy(selfDriving = true, mixedTransport = false) } }, label = { Text("全程自驾") })
+                FilterChip(brief.mixedTransport, { edit { it.copy(selfDriving = false, mixedTransport = true) } }, label = { Text("混合") })
+            }
+            if (brief.mixedTransport) {
+                OutlinedTextField(
+                    brief.transportNote, { v -> edit { it.copy(transportNote = v) } },
+                    label = { Text("怎么组合（可不填）") },
+                    placeholder = { Text("如：飞到成都，租车自驾3天，再高铁去重庆") },
+                    modifier = Modifier.fillMaxWidth(), minLines = 2,
+                )
+            }
+
             TextButton(onClick = onToggleMore, modifier = Modifier.fillMaxWidth()) {
-                Text(if (moreOpen) "收起更多设置 ▴" else "更多设置：节奏 / 美食 / 自驾 / 偏好 / 不想去 ▾")
+                Text(if (moreOpen) "收起更多设置 ▴" else "更多设置：节奏 / 偏好 / 不想去 ▾")
             }
             if (moreOpen) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(brief.pace == PaceMode.Leisure, { edit { it.copy(pace = PaceMode.Leisure) } }, label = { Text("休闲") })
                     FilterChip(brief.pace == PaceMode.Normal, { edit { it.copy(pace = PaceMode.Normal) } }, label = { Text("正常") })
                     FilterChip(brief.pace == PaceMode.Blitz, { edit { it.copy(pace = PaceMode.Blitz) } }, label = { Text("特种兵") })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(brief.foodie, { v -> edit { it.copy(foodie = v) } }); Text(" 美食") }
-                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(brief.selfDriving, { v -> edit { it.copy(selfDriving = v) } }); Text(" 自驾") }
                 }
                 OutlinedTextField(
                     brief.preferences, { v -> edit { it.copy(preferences = v) } },

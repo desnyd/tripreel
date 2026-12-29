@@ -60,6 +60,7 @@ fun SettingsScreen(container: AppContainer, back: () -> Unit, onFootprint: () ->
         LazyColumn(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 48.dp)) {
             item { AppearanceCard() }
             item { AmapCard(container) }
+            item { AmapJsCard(container) }
             item { GlobalProviderCard(container) }
             item { FeatureMappingCard(container) }
             items(LlmKind.entries.size) { i ->
@@ -308,6 +309,40 @@ private fun AmapCard(container: AppContainer) {
             }
             testMsg?.let { (ok, msg) -> Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
             Text("可选。有 Key：POI 校验+路线实测+天气（地图版）。没有也能用：AI 起草文字版行程（估算里程）+ 地图底图/影片（不耗高德配额）。个人开发者免费额度足够日常。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 电脑网页上的地图要用另一种高德 Key，和上面那个不通用。 */
+@Composable
+private fun AmapJsCard(container: AppContainer) {
+    var key by remember { mutableStateOf(container.keyStore.get(AppContainer.KEY_AMAP_JS) ?: "") }
+    var code by remember { mutableStateOf(container.keyStore.get(AppContainer.KEY_AMAP_JS_CODE) ?: "") }
+    var saved by remember { mutableStateOf(false) }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
+            Text("电脑网页的地图 Key", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = key, onValueChange = { key = it; saved = false }, label = { Text("Web端(JS API) 的 Key") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = code, onValueChange = { code = it; saved = false }, label = { Text("安全密钥") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Button(onClick = {
+                    listOf(AppContainer.KEY_AMAP_JS to key, AppContainer.KEY_AMAP_JS_CODE to code).forEach { (id, v) ->
+                        if (v.isBlank()) container.keyStore.delete(id) else container.keyStore.set(id, v.trim())
+                    }
+                    saved = true
+                }) { Text("保存") }
+                if (saved) Text("已保存 ✓", color = MaterialTheme.colorScheme.primary)
+            }
+            Text(
+                "可选，只有「在电脑上看」的地图用到。在 lbs.amap.com 控制台 → 应用管理 → 添加 Key，服务平台选「Web端(JS API)」。会发给配对过的电脑。",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

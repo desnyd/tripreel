@@ -55,7 +55,7 @@ class YearFilmFactoryTest {
     }
 
     @Test
-    fun `每段旅程合成一天且 DAY 卡显示旅程名`() {
+    fun `每段行程合成一天且 DAY 卡显示行程名`() {
         val t1 = trip("a", "2026-03-01", 2)
         val t2 = trip("b", "2026-07-10", 1)
         val a1 = aggOf(t1, 2, 2, true)
@@ -70,7 +70,7 @@ class YearFilmFactoryTest {
         assertEquals(2, agg.days.size)
         assertEquals("行程a", agg.days[0].city)
         assertEquals("行程b", agg.days[1].city)
-        // 有媒体的旅程：只保留有媒体的站（各 1 个）
+        // 有媒体的行程：只保留有媒体的站（各 1 个）
         assertEquals(1, agg.stops.count { it.dayId == "yd-a" })
         assertEquals(1, agg.stops.count { it.dayId == "yd-b" })
         assertEquals(2, media.size)
@@ -78,7 +78,7 @@ class YearFilmFactoryTest {
     }
 
     @Test
-    fun `无媒体旅程退回全部有坐标站`() {
+    fun `无媒体行程退回全部有坐标站`() {
         val t1 = trip("a", "2026-03-01", 2)
         val a1 = aggOf(t1, 2, 3, true)
         val (agg, _) = YearFilmFactory.build(2026, listOf(YearFilmFactory.Input(a1, emptyList())))!!

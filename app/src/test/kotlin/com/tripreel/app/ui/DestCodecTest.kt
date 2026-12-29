@@ -8,7 +8,7 @@ class DestCodecTest {
     @Test
     fun `系统回收后每种页面都能原样恢复`() {
         val all = listOf(
-            Dest.Trips, Dest.Settings, Dest.NewTrip(), Dest.NewTrip("上海:三天,看海"), Dest.CopyPaste, Dest.Footprint,
+            Dest.Trips, Dest.Settings, Dest.NewTrip(), Dest.NewTrip("上海:三天,看海"), Dest.CopyPaste, Dest.Footprint, Dest.Web,
             Dest.Editor("t1"), Dest.Map("t1"), Dest.Media("t1"), Dest.Film("t1"), Dest.Bookings("t1"), Dest.YearFilm(2026), Dest.Expense("t1"),
         )
         assertEquals(all, all.map { DestCodec.decode(DestCodec.encode(it)) })

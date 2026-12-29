@@ -12,7 +12,7 @@ import com.tripreel.core.model.Trip
 import java.time.LocalDate
 
 /**
- * 示例旅程「大理·丽江 3 日」：首启/空态一键载入，让所有功能立刻能逛。
+ * 示例行程「大理·丽江 3 日」：首启/空态一键载入，让所有功能立刻能逛。
  * 坐标为真实 POI 的 WGS-84 近似值（显示时经 core:amap 转 GCJ-02）；
  * 站点标 verified=true 是为了让地图/影片立刻可玩——示例数据，非高德 POI 校验产物。
  * 里程留空：用户点「路线实测」即可体验高德实测链路。

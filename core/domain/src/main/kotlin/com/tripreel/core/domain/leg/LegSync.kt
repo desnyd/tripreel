@@ -2,6 +2,7 @@ package com.tripreel.core.domain.leg
 
 import com.tripreel.core.domain.checkup.ChinaHolidays
 import com.tripreel.core.domain.geo.Geo
+import com.tripreel.core.model.DEFAULT_DAY_START
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.LatLng
 import com.tripreel.core.model.Leg
@@ -9,6 +10,7 @@ import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.TransportKind
 import com.tripreel.core.model.TransportMode
+import com.tripreel.core.model.Trip
 import kotlin.math.roundToInt
 
 /**
@@ -48,6 +50,49 @@ object LegSync {
         id = id, dayId = dayId, order = order, name = ARRIVAL_PREFIX + city, type = StayType.TransitHub, coord = coord,
     )
 
+    /** 「从出发地出发」这一站。 */
+    fun isDeparture(s: Stop): Boolean = s.type == StayType.TransitHub && s.name.startsWith("从") && s.name.endsWith("出发")
+
+    /** 离城市中心这么远以内，就当作已经在这个城市了。 */
+    private const val IN_CITY_KM = 30.0
+
+    /**
+     * 给了出发地/终点，行程就必须从那儿出发、最后一天到得了那儿：缺了就补，位置不对就挪回首尾。
+     * 起点/终点城市本身安排景点时，只有首末站离城市较远才需要补终点（起点不补）。返回完整的站列表。
+     */
+    fun withEndpoints(trip: Trip, days: List<Day>, stops: List<Stop>, originCoord: LatLng?, destCoord: LatLng?): List<Stop> {
+        if (days.isEmpty() || stops.isEmpty()) return stops
+        val sorted = days.sortedBy { it.index }
+        val first = sorted.first()
+        val last = sorted.last()
+        fun ordered(dayId: String) = stops.filter { it.dayId == dayId && !isArrival(it) && !isDeparture(it) && it.type != StayType.Hotel }.sortedBy { it.order }
+        fun far(a: LatLng?, b: LatLng?, unknown: Boolean) = if (a != null && b != null) Geo.haversineKm(a, b) > IN_CITY_KM else unknown
+
+        val origin = trip.origin?.takeIf { it.isNotBlank() }
+        val dest = trip.destination?.takeIf { it.isNotBlank() }
+        var departure = stops.firstOrNull(::isDeparture)
+        if (departure == null && origin != null && !trip.meta.originHasStops && far(ordered(first.id).firstOrNull()?.coord, originCoord, true)) {
+            departure = Stop(id = "${trip.id}-depart", dayId = first.id, order = 0, name = "从${origin}出发", type = StayType.TransitHub, coord = originCoord)
+        }
+        var arrival = stops.firstOrNull(::isArrival)
+        val lastStop = sorted.asReversed().firstNotNullOfOrNull { ordered(it.id).lastOrNull() }
+        if (arrival == null && dest != null && far(lastStop?.coord, destCoord, !trip.meta.destinationHasStops)) {
+            arrival = arrivalStop("${trip.id}-arrive", last.id, 0, dest, destCoord)
+        }
+
+        val rest = stops.filterNot { isArrival(it) || isDeparture(it) }
+            // 当天要回终点，末晚住宿就不需要了
+            .filterNot { arrival != null && it.dayId == last.id && it.type == StayType.Hotel }
+        val result = sorted.flatMap { d ->
+            val before = stops.filter { it.dayId == d.id }.sortedBy { it.order }
+            val after = listOfNotNull(departure.takeIf { d == first }) + rest.filter { it.dayId == d.id }.sortedBy { it.order } +
+                listOfNotNull(arrival.takeIf { d == last })
+            val moved = after.map { if (it.dayId == d.id) it else it.copy(dayId = d.id) }
+            if (moved.map { it.id } == before.map { it.id }) before else moved.mapIndexed { i, s -> s.copy(order = i + 1) }
+        }
+        return result
+    }
+
     /** 把新地点接到某天的游览安排末尾：当晚住宿和「抵达终点」仍排在最后。返回需要写库的站。 */
     fun appendToDay(dayStops: List<Stop>, new: Stop): List<Stop> {
         val ds = dayStops.sortedBy { it.order }
@@ -57,10 +102,14 @@ object LegSync {
         return (ds.take(at) + new + ds.drop(at)).mapIndexed { i, s -> s.copy(order = i + 1) }.filter { it != old[it.id] }
     }
 
-    /** 到终点的时间 = 出发时间 + 路上耗时：随路线核对和改行程自动变，算不出来就保持原样。 */
-    fun timedArrivals(stops: List<Stop>, legs: List<Leg>, days: List<Day> = emptyList()): List<Stop> {
-        val byId = stops.associateBy { it.id }
-        return stops.map { s ->
+    /**
+     * 出发时间 = 最早出发时间；
+     * 到终点时间 = 末站离开时间 + 路上耗时。都随路线核对和改行程自动变。
+     */
+    fun timedArrivals(stops: List<Stop>, legs: List<Leg>, days: List<Day> = emptyList(), earliest: Int = DEFAULT_DAY_START): List<Stop> {
+        val timed = timedDeparture(stops, legs, days, earliest)
+        val byId = timed.associateBy { it.id }
+        return timed.map { s ->
             if (!isArrival(s)) return@map s
             val leg = legs.firstOrNull { it.toStopId == s.id } ?: return@map s
             val from = byId[leg.fromStopId] ?: return@map s
@@ -69,6 +118,25 @@ object LegSync {
             val depart = if (from.dayId != s.dayId) 9 * 60 else from.endMinutes ?: from.startMinutes?.plus(90) ?: return@map s
             val factor = if (leg.mode.kind == TransportKind.Road) ChinaHolidays.trafficFactor(days.firstOrNull { it.id == s.dayId }?.date) else 1.0
             s.copy(startMinutes = depart + (minutes * factor).roundToInt())
+        }
+    }
+
+    /** 按最早出发时间发车；首站排得比路上还早，就把首日整体顺延。 */
+    private fun timedDeparture(stops: List<Stop>, legs: List<Leg>, days: List<Day>, earliest: Int): List<Stop> {
+        val start = stops.firstOrNull(::isDeparture) ?: return stops
+        val leg = legs.firstOrNull { it.fromStopId == start.id }
+        val next = stops.firstOrNull { it.id == leg?.toStopId && it.dayId == start.dayId }
+        val minutes = (leg?.actual ?: leg?.planned)?.durationMin
+        val factor = if (leg?.mode?.kind == TransportKind.Road) ChinaHolidays.trafficFactor(days.firstOrNull { it.id == start.dayId }?.date) else 1.0
+        val arrive = next?.startMinutes
+        val delay = if (minutes == null || arrive == null) 0 else (earliest + (minutes * factor).roundToInt() - arrive).coerceAtLeast(0)
+        return stops.map { s ->
+            when {
+                s.id == start.id -> s.copy(startMinutes = earliest, endMinutes = null)
+                delay > 0 && s.dayId == start.dayId && !isArrival(s) ->
+                    s.copy(startMinutes = s.startMinutes?.plus(delay), endMinutes = s.endMinutes?.plus(delay))
+                else -> s
+            }
         }
     }
 
@@ -83,7 +151,7 @@ object LegSync {
                 id = "leg-${a.id}-${b.id}",
                 fromStopId = a.id,
                 toStopId = b.id,
-                mode = if (a.type == StayType.Hotel || isArrival(b)) {
+                mode = if (a.type == StayType.Hotel || isDeparture(a) || isArrival(b)) {
                     incoming[b.id]?.mode ?: if (roadOnly) TransportMode.Car else defaultMode(a, b)
                 } else {
                     defaultMode(a, b)

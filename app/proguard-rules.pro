@@ -29,6 +29,12 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
+# ---- 浏览器版的 HTTP 服务：Ktor 靠 ServiceLoader 和字段名反射工作，没有自带规则 ----
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
+-dontwarn java.lang.management.**
+-dontwarn org.slf4j.**
+
 # ---- 影片渲染：FilmOverlay/VehicleSprites 被 FilmEngine 直接引用，无反射；
 #      但 Canvas 字体/emoji 走系统，无需 keep。Room/Compose 自带 consumer rules。----
 

@@ -20,6 +20,7 @@ import com.tripreel.core.amap.AmapPoi
 import com.tripreel.core.data.pipeline.AskContext
 import com.tripreel.core.data.pipeline.ReviseService
 import com.tripreel.core.data.pipeline.Revision
+import com.tripreel.core.data.pipeline.TripEditor
 import com.tripreel.core.data.pipeline.WeatherService
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.AltitudeTable
@@ -43,24 +44,19 @@ import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
  * 编辑器的数据与动作。页面只观察 [agg]：任何写库都会自动推回最新行程，没有「改完记得刷新」这回事。
- *
- * 会改站点/路段的动作都走 [exclusive] 排队，并先停掉正在跑的路线核对——
- * 否则核对结果可能把已被重排掉的路段写回来，或盖掉刚写入的实拍轨迹。
+ * 改站点、路段和天数都经过 [editor]（和网页共用，ADR-0010），这里只管提示文案。
  */
 class EditorViewModel(private val tripId: String, private val container: AppContainer) : ViewModel() {
 
@@ -88,8 +84,7 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
     var leftoverTrack by mutableStateOf(false)
         private set
 
-    private val editLock = Mutex()
-    private var measureJob: Job? = null
+    private val editor = container.editor(tripId)
 
     fun say(text: String) { message = Message(text) }
     private fun busy(text: String) { message = Message(text, running = true) }
@@ -111,116 +106,60 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
             leftoverTrack = withContext(Dispatchers.IO) { TrackRecorder.load(container.appCtx, tripId) } != null
             val a = repo.loadAggregate(tripId) ?: return@act
             if (container.weatherAvailable() && a.trip.startDate != null && a.days.any { it.weather == null }) refreshWeather()
-            syncLegs()
+            syncLegs(); editor.ensureEndpoints()
         }
     }
 
     // ---------- 站点与路段 ----------
 
     /** 旧版本存的行程缺「住宿 → 次日首站」这些段，打开时补上。录过轨迹的行程不动，免得丢轨迹。 */
-    private suspend fun syncLegs() = exclusive {
+    private suspend fun syncLegs() = editor.exclusive {
         val cur = repo.loadAggregate(tripId) ?: return@exclusive
         if (cur.legs.any { it.actual != null }) return@exclusive
         val legs = LegSync.resync(cur.days, cur.stops, cur.legs)
         if (legs.map { it.fromStopId to it.toStopId }.toSet() == cur.legs.map { it.fromStopId to it.toStopId }.toSet()) return@exclusive
         repo.editStops(tripId, emptyList(), emptyList(), legs)
-        measureQuietly(legs.count { it.planned == null })
-    }
-
-    private suspend fun <T> exclusive(block: suspend () -> T): T = editLock.withLock {
-        measureJob?.cancelAndJoin()
-        block()
-    }
-
-    private class Edit(val upserts: List<Stop> = emptyList(), val deleteIds: Set<String> = emptySet())
-
-    /**
-     * 站点变更的唯一落库口：按变更后的站序用 LegSync 重算路段，站与路段同一事务写，然后自动核对新路段。
-     * [change] 拿到的是库里最新的行程；返回 null 表示不用改。
-     * @return 待核对的路段数；没改返回 null
-     */
-    private suspend fun edit(change: (TripAggregate) -> Edit?): Int? = exclusive {
-        val cur = repo.loadAggregate(tripId) ?: return@exclusive null
-        val e = change(cur)
-        val legs = if (e == null) cur.legs else {
-            val byId = cur.stops.associateBy { it.id } - e.deleteIds + e.upserts.associateBy { it.id }
-            val old = cur.stops.associateBy { it.id }
-            val relocated = e.upserts.filter { s -> old[s.id]?.let { it.coord != s.coord } == true }.map { it.id }.toSet()
-            LegSync.resync(cur.days, byId.values.toList(), LegSync.relocated(cur.legs, relocated))
-                .also { repo.editStops(tripId, e.upserts, e.deleteIds.toList(), it) }
-        }
-        val pending = legs.count { it.planned == null }
-        measureQuietly(pending)
-        if (e == null) null else pending
-    }
-
-    /** 失败不打扰：路段仍显示「还没核对路线」，菜单里可以手动再来。 */
-    private fun measureQuietly(pending: Int) {
-        if (pending <= 0 || !container.amapConfigured()) return
-        measureJob = viewModelScope.launch { softly { container.measure.measureTrip(repo, tripId) } }
+        editor.measureQuietly(legs.count { it.planned == null })
     }
 
     fun reorder(layout: List<StopLayout.Item>) = act("调整失败") {
-        var crossDay = false
-        val pending = edit { cur ->
-            val changed = StopLayout.assign(layout, cur.stops)
-            val oldDay = cur.stops.associate { it.id to it.dayId }
-            crossDay = changed.any { oldDay[it.id] != it.dayId }
-            changed.takeIf { it.isNotEmpty() }?.let { Edit(upserts = it) }
-        } ?: return@act
+        val r = editor.reorder(layout) ?: return@act
         say(
-            (if (crossDay) "已跨天调整" else "已调整顺序") + when {
-                pending == 0 -> "，路段已跟着更新"
-                container.amapConfigured() -> "，$pending 段路线待核对（自动核对中）"
-                else -> "，$pending 段路线待核对（配高德 Key 后可核对）"
+            (if (r.crossDay) "已跨天调整" else "已调整顺序") + when {
+                r.pending == 0 -> "，路段已跟着更新"
+                container.amapConfigured() -> "，${r.pending} 段路线待核对（自动核对中）"
+                else -> "，${r.pending} 段路线待核对（配高德 Key 后可核对）"
             },
         )
     }
 
     /** 当天内上移/下移一位。 */
     fun moveStop(stop: Stop, dir: Int) = act("调整失败") {
-        edit { cur ->
+        editor.edit { cur ->
             val ds = cur.stops.filter { it.dayId == stop.dayId }.sortedBy { it.order }.toMutableList()
             val i = ds.indexOfFirst { it.id == stop.id }
             val j = i + dir
             if (i < 0 || j !in ds.indices) return@edit null
             ds.add(j, ds.removeAt(i))
-            Edit(upserts = ds.mapIndexed { n, s -> s.copy(order = n + 1) })
+            TripEditor.Edit(upserts = ds.mapIndexed { n, s -> s.copy(order = n + 1) })
         } ?: say(if (dir < 0) "已经是当天第一个了" else "已经是当天最后一个了")
     }
 
     fun deleteStop(stop: Stop) = act("删除失败") {
-        edit { Edit(deleteIds = setOf(stop.id)) }
+        editor.deleteStop(stop.id)
         message = Message("已删除「${stop.name}」，前后地点已自动衔接", undo = stop)
     }
 
     fun undoDelete(stop: Stop) = act("撤销失败") {
-        edit { Edit(upserts = listOf(stop)) }
-        say("已恢复「${stop.name}」")
+        if (editor.restoreStop(stop) == null) say("那一天已经删掉了，恢复不了") else say("已恢复「${stop.name}」")
     }
 
-    /** 保存编辑。换到别的天时挪到那天末尾；其余情况顺序以库里为准。 */
     fun saveStop(edited: Stop, toDayId: String, done: String = "站点已更新") = act("保存失败") {
-        var movedTo: Int? = null
-        edit { cur ->
-            val now = cur.stops.firstOrNull { it.id == edited.id } ?: return@edit null
-            val moved = toDayId != now.dayId
-            if (moved) movedTo = cur.days.firstOrNull { it.id == toDayId }?.index
-            val stop = edited.copy(dayId = toDayId, order = now.order)
-            Edit(upserts = if (moved) LegSync.appendToDay(cur.stops.filter { it.dayId == toDayId }, stop) else listOf(stop))
-        }
+        val movedTo = editor.saveStop(edited, toDayId)
         say(movedTo?.let { "已移到 Day $it，路段已重建" } ?: done)
     }
 
-    /** 加到某天末尾；没填到达时间就接着上一站往后推。 */
-    suspend fun addStop(dayId: String, make: (order: Int, autoStart: Int) -> Stop) {
-        edit { cur ->
-            val ds = cur.stops.filter { it.dayId == dayId }
-            val last = ds.filterNot { it.type == StayType.Hotel || LegSync.isArrival(it) }.maxByOrNull { it.order }
-            val auto = last?.let { it.endMinutes ?: ((it.startMinutes ?: (9 * 60)) + 90) } ?: (9 * 60)
-            Edit(upserts = LegSync.appendToDay(ds, make(0, auto)))
-        }
-    }
+    suspend fun addStop(dayId: String, make: (order: Int, autoStart: Int) -> Stop) { editor.addStop(dayId, make = make) }
 
     /**
      * 把附近搜到的地方加进那天的行程。[near] 非空 = 排在它后面；
@@ -228,7 +167,7 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
      */
     fun addNearby(poi: AmapPoi, dayId: String, near: Stop?, next: Stop?, nowMinutes: Int?) = act("添加失败") {
         var after: String? = null
-        edit { cur ->
+        editor.edit { cur ->
             val ds = cur.stops.filter { it.dayId == dayId }.sortedBy { it.order }
             val anchor = ds.indexOfFirst { it.id == (near ?: next)?.id }
             val closing = ds.indexOfLast { !(it.type == StayType.Hotel || LegSync.isArrival(it)) } + 1
@@ -241,27 +180,22 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
                 startMinutes = if (near == null && nowMinutes != null) nowMinutes else prev?.let { it.endMinutes ?: it.startMinutes?.plus(60) }?.takeIf { it < 24 * 60 },
             )
             val old = ds.associateBy { it.id }
-            Edit(upserts = (ds.take(at) + stop + ds.drop(at)).mapIndexed { i, s -> s.copy(order = i + 1) }.filter { it != old[it.id] })
+            TripEditor.Edit(upserts = (ds.take(at) + stop + ds.drop(at)).mapIndexed { i, s -> s.copy(order = i + 1) }.filter { it != old[it.id] })
         }
         say("已加入「${poi.name}」" + (after?.let { "，排在「$it」后面" } ?: ""))
     }
 
-    /** 换交通方式：旧的规划路线作废重算；实拍轨迹是真实走过的路，保留。 */
     fun setMode(leg: Leg, mode: TransportMode) = act("切换失败") {
         if (leg.mode == mode) return@act
-        exclusive {
-            val cur = repo.loadAggregate(tripId)?.legs?.firstOrNull { it.id == leg.id } ?: return@exclusive
-            repo.upsertLeg(tripId, cur.copy(mode = mode, planned = null, note = "方式已改，待核对"))
-            measureQuietly(1)
-        }
+        editor.setMode(leg.id, mode)
         say("已改为${mode.label}" + if (container.amapConfigured()) "，正在重新核对这段路线" else "")
     }
 
     fun measure() {
         if (!container.amapConfigured()) { say("没配高德 Key，没法核对路线（文字版照常可用，配 Key 后再来）"); return }
         act("核对路线失败") {
-            exclusive {
-                measureJob = act("核对路线失败") {
+            editor.measureWith {
+                act("核对路线失败") {
                     val running = Message("核对路线中…", running = true)
                     message = running
                     try {
@@ -324,7 +258,7 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
         showRevise = false // 关掉对话框，改动直接在行程上看到
         busy("正在应用修改…")
         act("修改失败") {
-            edit { cur -> r.apply(cur).let { Edit(it.upserts, it.deleteIds) } }
+            editor.edit { cur -> r.apply(cur).let { TripEditor.Edit(it.upserts, it.deleteIds) } }
             chat = chat + "（已应用：${r.summary.joinToString("；")}）"
             say("已改好：${r.summary.joinToString("；").take(60)}")
         }
@@ -371,8 +305,8 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
                 if (!container.amapConfigured()) {
                     if (a.legs.any { it.planned == null }) problems += "没配高德 Key，路线没法核对"
                 } else {
-                    exclusive { measureQuietly(a.legs.count { it.planned == null }) }
-                    measureJob?.join()
+                    editor.exclusive { editor.measureQuietly(a.legs.count { it.planned == null }) }
+                    editor.awaitMeasured()
                     refreshOffline()
                 }
                 if (a.trip.startDate == null) problems += "没设出发日期，查不了天气"
@@ -424,56 +358,20 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
     // ---------- 天与日期 ----------
 
     fun addDay() = act("加一天失败") {
-        exclusive {
-            val cur = repo.loadAggregate(tripId) ?: return@exclusive
-            val last = cur.days.maxByOrNull { it.index }
-            val idx = (last?.index ?: 0) + 1
-            val date = last?.date?.let { runCatching { LocalDate.parse(it).plusDays(1).toString() }.getOrNull() }
-            repo.appendDay(cur.trip.copy(days = idx), Day(id = newId("$tripId-d"), tripId = tripId, index = idx, date = date, city = last?.city))
-            say("已加 Day $idx${date?.let { "（$it）" } ?: ""}")
-        }
+        val day = editor.addDay() ?: return@act
+        say("已加 Day ${day.index}${day.date?.let { "（$it）" } ?: ""}")
     }
 
-    /** 删掉整一天（连同当天地点），后面的天和日期往前接。 */
     fun deleteDay(day: Day) = act("删除失败") {
-        exclusive {
-            val cur = repo.loadAggregate(tripId) ?: return@exclusive
-            if (cur.days.size <= 1) return@exclusive
-            val start = cur.trip.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-            val days = cur.days.filter { it.id != day.id }.sortedBy { it.index }.mapIndexed { i, d ->
-                val date = start?.plusDays(i.toLong())?.toString() ?: d.date
-                d.copy(index = i + 1, date = date, weather = d.weather.takeIf { date == d.date })
-            }
-            val stops = cur.stops.filter { it.dayId != day.id }
-            val legs = LegSync.resync(days, stops, cur.legs)
-            repo.saveAggregate(cur.copy(trip = cur.trip.copy(days = days.size), days = days, stops = stops, legs = legs))
-            measureQuietly(legs.count { it.planned == null })
-            say("已删除 Day ${day.index}，后面的行程已往前接上")
-        }
+        if (editor.deleteDay(day.id)) say("已删除 Day ${day.index}，后面的行程已往前接上")
     }
 
-    /** 最后一天补一站「抵达终点」，把回程时间算进行程。 */
-    fun addArrival() = act("添加失败") {
-        val trip = repo.loadAggregate(tripId)?.trip ?: return@act
-        val city = trip.destination?.takeIf { it.isNotBlank() } ?: return@act
-        val coord = if (container.amapConfigured()) softly { container.amap.geocodeCity(city) }?.location else null
-        edit { cur ->
-            val last = cur.days.maxByOrNull { it.index } ?: return@edit null
-            val order = (cur.stops.filter { it.dayId == last.id }.maxOfOrNull { it.order } ?: 0) + 1
-            Edit(upserts = listOf(LegSync.arrivalStop(newId("$tripId-s"), last.id, order, city, coord)))
-        }
-        say("已把到「$city」的路程加进最后一天" + if (coord == null) "（没定位到终点，点它搜索地点后才能算时间）" else "")
+    fun setDayTimes(start: Int, end: Int?) = act("设置时间失败") {
+        if (end != null && end <= start) say("最晚到达要晚于出发时间") else editor.setDayTimes(start, end)
     }
 
     fun setStartDate(start: LocalDate) = act("设置日期失败") {
-        val cur = repo.loadAggregate(tripId) ?: return@act
-        repo.setStartDate(
-            cur.trip.copy(startDate = start.toString()),
-            cur.days.map { d ->
-                val date = start.plusDays((d.index - 1).toLong()).toString()
-                d.copy(date = date, weather = d.weather.takeIf { date == d.date }) // 换了日子，旧天气就不作数了
-            },
-        )
+        editor.setStartDate(start)
         if (!container.weatherAvailable()) { say("出发日期已设为 $start（天气需要先配高德 Key 或 AI Key）"); return@act }
         busy("出发日期已设为 $start，正在查询天气…")
         val r = refreshWeather()
@@ -613,18 +511,18 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
 
     fun replay() {
         val track = agg.value?.let { buildWizardTrack(it) }
-        if (track == null) say("旅程回放需要至少两个带坐标的地点（先给地点「定位」）")
+        if (track == null) say("行程回放需要至少两个带坐标的地点（先给地点「定位」）")
         else pendingTrack = PendingTrack(track, PendingTrack.Kind.Replay)
     }
 
     fun applyTrack(p: PendingTrack) = act("轨迹写入失败") {
         pendingTrack = null
-        val n = exclusive {
+        val n = editor.exclusive {
             val a = repo.loadAggregate(tripId) ?: return@exclusive 0
             val ordered = GpxAssign.orderedLegs(a.legs, a.stops, a.days.associate { it.id to it.index })
             GpxAssign.applyTrack(p.track, ordered, a.stops.associateBy { it.id }, LocalDate.now().toString())
                 .onEach { repo.upsertLeg(tripId, it) }
-                .also { measureQuietly(a.legs.count { it.planned == null }) }
+                .also { editor.measureQuietly(a.legs.count { it.planned == null }) }
                 .size
         }
         if (n == 0) { say("没有可写入的段：先给地点定位，相邻地点之间才会有路段"); return@act }

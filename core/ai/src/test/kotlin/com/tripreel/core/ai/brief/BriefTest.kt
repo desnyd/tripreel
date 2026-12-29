@@ -17,6 +17,16 @@ import kotlin.test.assertTrue
 /** 需求简报：一句话 → 卡片 → 修改，以及起终点「是否安排景点」的语义。 */
 class BriefTest {
 
+    @Test
+    fun `混合交通 解析后不再算全程自驾`() {
+        val (_, b) = BriefCodec.parseTurn("{\"brief\":{\"self_driving\":true,\"mixed_transport\":true,\"transport_note\":\"飞成都租车\"}}", TripBrief())
+        val n = BriefRules.normalize(b, java.time.LocalDate.of(2026, 1, 1)).first
+        assertTrue(n.mixedTransport)
+        assertTrue(!n.selfDriving)
+        assertTrue(BriefRules.summary(n).contains("混合交通（飞成都租车）"))
+    }
+
+
     private val today = LocalDate.of(2026, 12, 28)
 
     private class FakeLlm(vararg replies: String) : LlmProvider {
