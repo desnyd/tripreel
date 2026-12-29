@@ -69,21 +69,31 @@ fun TripMapView(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
+        // 两条路径都可能让地图销毁：Activity 的 ON_DESTROY，以及页面被 Compose 移除（onDispose，
+        // 此时 Activity 往往仍是 STARTED，不补 onStop 会漏掉）。重复 onDestroy 会崩/泄漏，
+        // 所以用标志位保证 onStop / onDestroy 各只调一次，且销毁前一定先 stop。
+        var started = false
+        var destroyed = false
+        fun stop() {
+            if (started) { started = false; mapView.onStop() }
+        }
+        fun destroy() {
+            stop()
+            if (!destroyed) { destroyed = true; mapView.onDestroy() }
+        }
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> {
-                    mapView.onStop()
-                    mapView.onDestroy()
-                }
+                Lifecycle.Event.ON_START -> if (!started && !destroyed) { started = true; mapView.onStart() }
+                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_DESTROY -> destroy()
                 else -> Unit
             }
         }
+        // 已处于 STARTED 的 owner 加观察者时，LifecycleRegistry 会补发 ON_START，无需手动 start
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
-            mapView.onDestroy()
+            destroy()
         }
     }
 
@@ -160,11 +170,16 @@ private fun renderTrip(
         ),
     )
 
-    // 视野包住全部站点
-    val b = LatLngBounds.Builder()
-    markers.forEach { m ->
-        val g = toGcj(m.coord)
-        b.include(org.maplibre.android.geometry.LatLng(g.lat, g.lng))
+    // 视野包住全部站点。LatLngBounds.build() 要求至少 2 个不同的点，否则抛 InvalidLatLngBoundsException
+    // （只有 1 个站、或全部站同坐标时必闪退）——这种情况改成直接定位到该点。
+    val points = markers
+        .map { m -> toGcj(m.coord).let { g -> org.maplibre.android.geometry.LatLng(g.lat, g.lng) } }
+        .distinct()
+    if (points.size < 2) {
+        map.easeCamera(CameraUpdateFactory.newLatLngZoom(points.first(), 11.0), 600)
+    } else {
+        val bounds = LatLngBounds.Builder()
+        points.forEach { bounds.include(it) }
+        map.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), 120), 600)
     }
-    map.easeCamera(CameraUpdateFactory.newLatLngBounds(b.build(), 120), 600)
 }
