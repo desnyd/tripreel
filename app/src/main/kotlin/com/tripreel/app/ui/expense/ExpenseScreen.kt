@@ -114,8 +114,9 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
     val cfg = remember { ctx.getSharedPreferences("tripreel_trip_cfg", android.content.Context.MODE_PRIVATE) }
     var agg by remember { mutableStateOf<TripAggregate?>(null) }
     LaunchedEffect(tripId) { agg = container.repo.loadAggregate(tripId) }
-    val expenses by container.repo.watchExpenses(tripId).collectAsState(initial = emptyList())
-    val payments by container.repo.watchPayments(tripId).collectAsState(initial = emptyList())
+    // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
+    val expenses by remember(tripId) { container.repo.watchExpenses(tripId) }.collectAsState(initial = emptyList())
+    val payments by remember(tripId) { container.repo.watchPayments(tripId) }.collectAsState(initial = emptyList())
 
     var travelersText by remember { mutableStateOf(cfg.getString("travelers.$tripId", "我") ?: "我") }
     val travelers = splitNames(travelersText).ifEmpty { listOf("我") }

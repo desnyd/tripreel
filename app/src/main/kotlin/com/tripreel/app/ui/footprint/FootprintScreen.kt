@@ -69,8 +69,9 @@ import java.io.FileOutputStream
  */
 @Composable
 fun FootprintScreen(container: AppContainer, back: () -> Unit) {
-    val trips by container.repo.watchTrips().collectAsState(initial = emptyList())
-    val pins by container.repo.watchPins().collectAsState(initial = emptyList())
+    // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
+    val trips by remember { container.repo.watchTrips() }.collectAsState(initial = emptyList())
+    val pins by remember { container.repo.watchPins() }.collectAsState(initial = emptyList())
     var aggs by remember { mutableStateOf<List<TripAggregate>>(emptyList()) }
     var busy by remember { mutableStateOf<String?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }

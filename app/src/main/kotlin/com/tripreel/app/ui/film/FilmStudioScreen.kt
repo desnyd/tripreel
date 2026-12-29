@@ -87,7 +87,8 @@ fun FilmStudioScreen(tripId: String, container: AppContainer, onBack: () -> Unit
     val scope = rememberCoroutineScope()
     var trip by remember { mutableStateOf<com.tripreel.core.model.Trip?>(null) }
     var agg by remember { mutableStateOf<com.tripreel.core.data.repo.TripAggregate?>(null) }
-    val media by container.repo.watchMedia(tripId).collectAsState(initial = emptyList())
+    // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
+    val media by remember(tripId) { container.repo.watchMedia(tripId) }.collectAsState(initial = emptyList())
     var portrait by remember { mutableStateOf(true) }
     var tMs by remember { mutableStateOf(0L) }
     var playing by remember { mutableStateOf(false) }

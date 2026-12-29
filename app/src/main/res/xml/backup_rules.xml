@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 及以下的自动备份：API Key 密文由 AndroidKeystore 里设备私有的密钥加密，
+     换机恢复后解不开，却会让设置页显示「已配置」。排除它；行程数据库照常备份。 -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="tripreel_keys.xml" />
+</full-backup-content>

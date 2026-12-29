@@ -40,12 +40,11 @@ import com.tripreel.app.di.AppContainer
 import com.tripreel.core.ai.generateCopyPaste
 import com.tripreel.core.data.pipeline.CopyPasteService
 import com.tripreel.core.data.repo.TripAggregate
+import com.tripreel.core.domain.leg.LegSync
 import com.tripreel.core.model.Day
-import com.tripreel.core.model.Leg
 import com.tripreel.core.model.PaceMode
 import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
-import com.tripreel.core.model.TransportMode
 import com.tripreel.core.model.Trip
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +66,7 @@ fun CopyPasteScreen(
     var text by remember { mutableStateOf(initialText ?: "") }
     var images by remember { mutableStateOf(initialImages) }
     var busy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var candidates by remember { mutableStateOf<List<CopyPasteService.Candidate>?>(null) }
     var checked by remember { mutableStateOf(setOf<Int>()) }
@@ -197,7 +197,8 @@ fun CopyPasteScreen(
                     )
                     Text("$suggestedDays")
                 }
-                Button(enabled = checked.isNotEmpty(), onClick = {
+                Button(enabled = checked.isNotEmpty() && !saving, onClick = {
+                    saving = true // 连点会建出两个行程并触发两次导航
                     val tripId = "t" + System.currentTimeMillis()
                     val sel = checked.sorted().map { list[it] }
                     val perDay = (sel.size + suggestedDays - 1) / suggestedDays
@@ -234,22 +235,7 @@ private fun buildAggregate(tripId: String, sel: List<CopyPasteService.Candidate>
             notes = c.why.takeIf { it.isNotBlank() },
         )
     }
-    val legs = mutableListOf<Leg>()
-    for (d in days.indices) {
-        val dayStops = stops.filter { it.dayId == days[d].id }
-        dayStops.forEachIndexed { i, s ->
-            dayStops.getOrNull(i + 1)?.let { next ->
-                legs += Leg(id = "leg-$tripId-$i-${days[d].index}", fromStopId = s.id, toStopId = next.id, mode = TransportMode.Car, note = "待实测")
-            }
-        }
-        dayStops.lastOrNull()?.let { last ->
-            stops.firstOrNull { it.dayId == days[d].id && it.type == StayType.Hotel }
-            days.getOrNull(d + 1)?.let { nd ->
-                stops.firstOrNull { it.dayId == nd.id }?.let { first ->
-                    legs += Leg(id = "leg-$tripId-cross-${days[d].index}", fromStopId = last.id, toStopId = first.id, mode = TransportMode.Car, note = "跨天，待实测")
-                }
-            }
-        }
-    }
+    // 路段口径与编辑器一致（LegSync）：不再在这里另写一套「相邻站连线」，两处口径漂移就会让体检里程对不上
+    val legs = LegSync.resync(days, stops, emptyList())
     return TripAggregate(trip, days, stops, legs)
 }

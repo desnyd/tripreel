@@ -47,13 +47,17 @@ private val pages = listOf(
     IntroPage(
         "🔒", "本地优先：钥匙自己拿",
         "无账号、无后端，行程与照片全在你手机里。AI 用你自己的 Key：DeepSeek / OpenAI / Claude，" +
-            "或局域网里的本地模型都可以。",
+            "或局域网里的本地模型都可以。还没有 Key？先看示例、手动排行程都不需要。",
     ),
 )
 
-/** 首启向导：三页讲清两大卖点（行前可定制 / 行后成片）+ 隐私承诺。 */
+/**
+ * 首启向导：三页讲清两大卖点（行前可定制 / 行后成片）+ 隐私承诺。
+ * 最后一页的主按钮不是「开始」而是「先看个示例旅程」——用户还没配 Key 之前就能摸到成品。
+ * @param finish trySample=true 表示带用户直接进示例旅程
+ */
 @Composable
-fun OnboardingScreen(finish: () -> Unit) {
+fun OnboardingScreen(finish: (trySample: Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(pageCount = { pages.size })
     Column(Modifier.fillMaxSize().padding(24.dp)) {
@@ -99,7 +103,7 @@ fun OnboardingScreen(finish: () -> Unit) {
         }
         Spacer(Modifier.height(24.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = finish) { Text("跳过") }
+            TextButton(onClick = { finish(false) }) { Text(if (pager.currentPage == pages.size - 1) "直接开始" else "跳过") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (pager.currentPage > 0) {
                     TextButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }) {
@@ -112,7 +116,7 @@ fun OnboardingScreen(finish: () -> Unit) {
                         if (pager.currentPage < pages.size - 1) {
                             scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
                         } else {
-                            finish()
+                            finish(true)
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -122,7 +126,7 @@ fun OnboardingScreen(finish: () -> Unit) {
                     ),
                 ) {
                     Text(
-                        if (pager.currentPage < pages.size - 1) "下一步" else "开始规划旅程",
+                        if (pager.currentPage < pages.size - 1) "下一步" else "先看个示例旅程",
                         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     )

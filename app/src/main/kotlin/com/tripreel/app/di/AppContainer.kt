@@ -7,6 +7,9 @@ import com.tripreel.core.ai.LlmConfig
 import com.tripreel.core.ai.LlmKind
 import com.tripreel.core.ai.LlmProvider
 import com.tripreel.core.ai.createProvider
+import com.tripreel.core.ai.generateClimate
+import com.tripreel.app.analytics.LocalFunnel
+import com.tripreel.app.jobs.DraftJobs
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.CoordTransform
 import com.tripreel.core.amap.OkHttpAMapClient
@@ -87,7 +90,34 @@ class AppContainer(app: Application) {
     /** 领域坐标 WGS-84 → 高德/GCJ 出口（地图与导出用）。 */
     val toGcj: (LatLng) -> LatLng = { CoordTransform.wgs84ToGcj02(it) }
 
-    val weather = WeatherService(amap, repo) { LocalDate.now().toString() }
+    /**
+     * 天气 = 高德预报（真实，约 4 天内）+ AI「气候参考」（窗口外，标注非预报）。
+     * 气候参考是轻量任务，借用「打包清单」那一档模型配置（不新增一个设置项）；未配 AI 时 provider=null → 静默跳过。
+     */
+    val weather = WeatherService(
+        amap, repo,
+        climate = { qs -> provider(AiFeature.PACKING)?.let { generateClimate(it, qs) } },
+        amapAvailable = { amapConfigured() },
+    ) { LocalDate.now().toString() }
+
+    /** 天气是否可能有内容：有高德 Key（真实预报）或有 AI（气候参考）。编辑器据此决定要不要自动补天气。 */
+    fun weatherAvailable(): Boolean = amapConfigured() || provider(AiFeature.PACKING) != null
+
+    /** 本机使用漏斗：只在 SharedPreferences 里计数，不上传、不含行程内容（ADR-0001）。 */
+    val funnel = LocalFunnel(app.getSharedPreferences("tripreel_funnel", Context.MODE_PRIVATE))
+
+    /** 前台标志：后台生成完成时，只有 App 不在前台才发系统通知（前台有首页任务卡，别重复打扰）。 */
+    @Volatile var inForeground: Boolean = false
+
+    /** 由 MainActivity 注入：在「有价值的时刻」（第一次点生成）请求通知权限，而不是一启动就弹。 */
+    var askNotificationPermission: () -> Unit = {}
+
+    /** 行程提醒总开关（出发前天气穿衣 / 出发当天 / 行后成片 / 后台生成完成），默认开。 */
+    fun remindersEnabled(): Boolean = cfg.getBoolean("reminders", true)
+    fun setRemindersEnabled(enabled: Boolean) { cfg.edit().putBoolean("reminders", enabled).apply() }
+
+    /** 后台行程生成：不绑定任何页面，点「生成」后用户可立刻回首页。 */
+    val draftJobs = DraftJobs(this)
 
     // ---- AI 配置（模型/BaseURL 明文存 prefs，Key 走 Keystore） ----
 

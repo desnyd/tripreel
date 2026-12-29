@@ -24,8 +24,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -61,7 +64,9 @@ import com.tripreel.core.domain.expense.SplitItem
 import com.tripreel.core.model.Trip
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 首页（仪表盘化）：英雄卡 CTA + 每张旅程卡自带状态条——
@@ -72,14 +77,16 @@ import kotlinx.coroutines.launch
 fun TripListScreen(
     container: AppContainer,
     onOpen: (String) -> Unit,
-    onNewTrip: () -> Unit,
+    /** prefill 非空 = 用户点了「当季去哪儿」的某一句，进规划页后自动分析。 */
+    onNewTrip: (prefill: String?) -> Unit,
     onCopyPaste: () -> Unit,
     onFootprint: () -> Unit,
     onSettings: () -> Unit,
     onOpenFilm: (String) -> Unit = {},
     onYearFilm: (Int) -> Unit = {},
 ) {
-    val trips by container.repo.watchTrips().collectAsState(initial = emptyList())
+    // Flow 必须 remember：watchXxx() 每次调用返回新 Flow，collectAsState 会因 key 变化在每次重组时取消并重订阅
+    val trips by remember { container.repo.watchTrips() }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<Trip?>(null) }
     var showYearDialog by remember { mutableStateOf(false) }
@@ -103,7 +110,14 @@ fun TripListScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
         ) {
-            HeroCard(onNewTrip = onNewTrip, onCopyPaste = onCopyPaste)
+            HeroCard(onNewTrip = { onNewTrip(null) }, onCopyPaste = onCopyPaste)
+            DraftJobCard(
+                container = container,
+                onOpen = onOpen,
+                onSettings = onSettings,
+                onManual = { onNewTrip(null) },
+            )
+            SeasonalIdeasRow(onPick = { sentence -> onNewTrip(sentence) })
             Spacer(Modifier.height(14.dp))
             if (trips.isEmpty()) {
                 Text(
@@ -124,7 +138,7 @@ fun TripListScreen(
                 ) { Text("🎁 载入「大理·丽江 3 日」示例，先逛一圈所有功能") }
             } else {
                 Text(
-                    "我的旅程 · ${trips.size}（长按卡片可删除）",
+                    "我的旅程 · ${trips.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -265,13 +279,15 @@ private fun TripCard(
     onOpenFilm: () -> Unit,
 ) {
     val context = LocalContext.current
-    val media by container.repo.watchMedia(trip.id).collectAsState(initial = emptyList())
-    val expenses by container.repo.watchExpenses(trip.id).collectAsState(initial = emptyList())
-    val payments by container.repo.watchPayments(trip.id).collectAsState(initial = emptyList())
+    // Flow 必须 remember：每张卡 3 个订阅，不 remember 就是「每次重组都取消并重订阅 = 反复查库」
+    val media by remember(trip.id) { container.repo.watchMedia(trip.id) }.collectAsState(initial = emptyList())
+    val expenses by remember(trip.id) { container.repo.watchExpenses(trip.id) }.collectAsState(initial = emptyList())
+    val payments by remember(trip.id) { container.repo.watchPayments(trip.id) }.collectAsState(initial = emptyList())
     var score by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(trip.id, trip.updatedAt) {
         val a = container.repo.loadAggregate(trip.id)
-        score = a?.let { CheckupScore.score(CheckupScore.run(it)) }
+        // 行程检查是 CPU 活：别占主线程，卡片一多首页滚动会掉帧
+        score = a?.let { withContext(Dispatchers.Default) { CheckupScore.score(CheckupScore.run(it)) } }
     }
     val phase = remember(trip.startDate, trip.days) { tripPhase(trip, LocalDate.now()) }
     val postTrip = phase?.first == true
@@ -301,7 +317,12 @@ private fun TripCard(
                     Text(trip.name, style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(3.dp))
                     val meta = buildString {
-                        trip.origin?.let { append("$it → ") }
+                        // 多城市行程显示完整路线（上海 → 苏州 → 杭州），单城保持「出发地 → 」
+                        if (trip.meta.waypoints.isNotEmpty()) {
+                            append(trip.meta.routeLabel(trip.origin, trip.destination)).append(" · ")
+                        } else {
+                            trip.origin?.let { append("$it → ") }
+                        }
                         append("${trip.days}天")
                         trip.startDate?.let { append(" · $it") }
                         if (trip.travelers > 1) append(" · ${trip.travelers}人")
@@ -333,15 +354,24 @@ private fun TripCard(
                         )
                     }
                 }
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "打开",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // 删除入口原来只有「长按」，没人会发现：给一个看得见的 ⋮（长按仍保留）
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "「${trip.name}」的更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("打开") }, onClick = { menuOpen = false; onClick() })
+                        DropdownMenuItem(
+                            text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menuOpen = false; onDelete() },
+                        )
+                    }
+                }
             }
-            // 状态条：体检分 / 素材 / 台账——亮点前置，不用点进去才知道进度
+            // 状态条：行程健康分 / 素材 / 台账——亮点前置，不用点进去才知道进度
             val chips = buildList {
-                score?.let { add(if (it >= 85) "💯 $it 分" else "💯 $it 分 · 待优化") }
+                score?.let { add(if (it >= 85) "行程健康 $it 分" else "行程健康 $it 分 · 有风险待看") }
                 if (media.isNotEmpty()) add("🎬 ${media.size} 素材")
                 if (expenses.isNotEmpty()) {
                     val totalYuan = expenses.sumOf { it.cnyCents } / 100

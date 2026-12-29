@@ -75,7 +75,8 @@ fun MediaAssignScreen(
     var reloadKey by remember { mutableStateOf(0) }
     var stops by remember { mutableStateOf<List<Stop>>(emptyList()) }
     var stopNameById by remember { mutableStateOf(emptyMap<String, String>()) }
-    val media by container.repo.watchMedia(tripId).collectAsState(initial = emptyList())
+    // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
+    val media by remember(tripId) { container.repo.watchMedia(tripId) }.collectAsState(initial = emptyList())
     var busy by remember { mutableStateOf<String?>(null) }
     var aiCaptions by remember { mutableStateOf(true) }
     var moveTarget by remember { mutableStateOf<MediaRef?>(null) }

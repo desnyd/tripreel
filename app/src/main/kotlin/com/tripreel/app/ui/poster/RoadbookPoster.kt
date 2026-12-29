@@ -133,7 +133,7 @@ object RoadbookPoster {
         }
 
         c.drawLine(MARGIN, h - 150f, W - MARGIN, h - 150f, paint(line, 0f).apply { strokeWidth = 2f })
-        c.drawText("tripreel · $generatedAt 生成 · 行程自己说了算", MARGIN, h - 90f, footP)
+        c.drawText("tripreel · $generatedAt 生成 · 一句话规划行程，行后一键成片", MARGIN, h - 90f, footP)
         return bmp
     }
 

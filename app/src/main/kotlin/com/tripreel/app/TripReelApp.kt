@@ -14,6 +14,8 @@ class TripReelApp : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLog()
+        // 每日提醒闹钟（幂等）。真正发不发由触发时的「提醒开关 + 通知权限」决定，这里只负责排上
+        runCatching { com.tripreel.app.notify.Notifier.scheduleDailyCheck(this) }
     }
 
     /** 自用调试版：未捕获异常先落盘（filesDir/debug/crash.log），再交还系统默认处理。

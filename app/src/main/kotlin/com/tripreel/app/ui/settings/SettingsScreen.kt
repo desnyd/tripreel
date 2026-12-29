@@ -70,6 +70,8 @@ fun SettingsScreen(container: AppContainer, back: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            item { RemindersCard(container) }
+            item { UsageCard(container) }
             item { BackupCard(container) }
             item { DiagnosticsCard(container) }
         }
@@ -144,23 +146,82 @@ private fun BackupCard(container: AppContainer) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.material3.TextButton(onClick = {
                     scope.launch {
-                        // P0-3：全行程序列化+落盘挪 IO
-                        val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { container.backup.exportAll() }
-                        val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
-                        val out = java.io.File(dir, "tripreel-backup-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.json")
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { out.writeText(json) }
-                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", out)
-                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                            type = "application/json"
-                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        try {
+                            shareBackup(ctx, container)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // 磁盘满 / FileProvider 失败：给可见提示，而不是闪退
+                            status = "备份失败：${e.message?.take(80)}"
                         }
-                        ctx.startActivity(android.content.Intent.createChooser(send, "备份文件保存到…").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }) { Text("备份全部行程") }
                 androidx.compose.material3.TextButton(onClick = { restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("恢复备份") }
             }
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        }
+    }
+}
+
+/** 备份文件含全部行程数据：导出前先清掉历史备份，别让旧的全量备份一直留在缓存目录里。 */
+private suspend fun shareBackup(ctx: android.content.Context, container: AppContainer) {
+    val io = kotlinx.coroutines.Dispatchers.IO
+    // P0-3：全行程序列化+落盘挪 IO
+    val json = kotlinx.coroutines.withContext(io) { container.backup.exportAll() }
+    val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+    val out = kotlinx.coroutines.withContext(io) {
+        val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
+        dir.listFiles { f -> f.name.startsWith("tripreel-backup-") }?.forEach { it.delete() }
+        java.io.File(dir, "tripreel-backup-$stamp.json").also { it.writeText(json) }
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", out)
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "application/json"
+        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    ctx.startActivity(android.content.Intent.createChooser(send, "备份文件保存到…").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+/** 行程提醒总开关：出发前天气穿衣 / 出发当天 / 行后成片 / 后台生成完成。只用本机数据，每条只发一次。 */
+@Composable
+private fun RemindersCard(container: AppContainer) {
+    var enabled by remember { mutableStateOf(container.remindersEnabled()) }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("行程提醒", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "出发前 3 天提醒看真实天气和穿衣、出发当天提醒带上路书、回来后提醒成片；后台生成完成也会通知。每个提醒只发一次。",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            androidx.compose.material3.Switch(checked = enabled, onCheckedChange = { enabled = it; container.setRemindersEnabled(it) })
+        }
+    }
+}
+
+/** 使用统计：只在本机计数（不上传、不含任何内容），告诉你自己或试用的人卡在哪一步。可关、可清零。 */
+@Composable
+private fun UsageCard(container: AppContainer) {
+    var tick by remember { mutableStateOf(0) }
+    var enabled by remember { mutableStateOf(container.funnel.enabled) }
+    val counts = remember(tick, enabled) { container.funnel.counts() }
+    val lines = remember(counts) { com.tripreel.app.analytics.FunnelReport.lines(counts) }
+    val drop = remember(counts) { com.tripreel.app.analytics.FunnelReport.biggestDrop(counts) }
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("使用统计（仅本机）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = enabled, onCheckedChange = { enabled = it; container.funnel.enabled = it })
+            }
+            Text(
+                "只在本机数数，不上传、不含任何行程内容。用来看自己或试用的人在哪一步停下了。",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            drop?.let { Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            androidx.compose.material3.TextButton(onClick = { container.funnel.reset(); tick++ }) { Text("清零") }
         }
     }
 }
