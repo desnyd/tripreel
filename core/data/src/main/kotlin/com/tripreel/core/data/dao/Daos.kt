@@ -68,6 +68,24 @@ interface TripDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStop(stop: StopEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStops(stops: List<StopEntity>)
+
+    @Query("DELETE FROM stops WHERE id IN (:ids)")
+    suspend fun deleteStopsByIds(ids: List<String>)
+
+    /**
+     * 站点编辑的原子写（拖拽重排 / 跨天移动 / 增删站 / 撤销删除）：删 [deleteIds]、改增 [upserts]，
+     * 路段整体换成与新站序一致的 [legs]——一个事务，读者永远看不到「站变了路段没跟上」的中间态。
+     */
+    @Transaction
+    suspend fun editStops(tripId: String, upserts: List<StopEntity>, deleteIds: List<String>, legs: List<LegEntity>) {
+        if (deleteIds.isNotEmpty()) deleteStopsByIds(deleteIds)
+        if (upserts.isNotEmpty()) upsertStops(upserts)
+        deleteLegs(tripId)
+        if (legs.isNotEmpty()) insertLegs(legs)
+    }
+
     @Transaction
     suspend fun replaceTripChildren(tripId: String, days: List<DayEntity>, stops: List<StopEntity>, legs: List<LegEntity>) {
         deleteDays(tripId)

@@ -16,6 +16,7 @@ import com.tripreel.core.model.MediaRef
 import com.tripreel.core.model.PackingItem
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.TripMeta
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -133,6 +134,31 @@ class TripRepository(
     suspend fun updateStop(tripId: String, stop: Stop) = tripDao.updateStops(listOf(Mappers.toEntity(stop, tripId)))
 
     suspend fun upsertStop(tripId: String, stop: Stop) = tripDao.upsertStop(Mappers.toEntity(stop, tripId))
+
+    /**
+     * 站点编辑的原子写：改增 [upserts]、删 [deleteIds]，路段换成与新站序一致的 [legs]
+     * （调用方用 LegSync 算好）。一个事务，读者不会看到「站变了路段没跟上」的半成品。
+     */
+    suspend fun editStops(tripId: String, upserts: List<Stop>, deleteIds: List<String>, legs: List<Leg>) =
+        tripDao.editStops(
+            tripId,
+            upserts.map { Mappers.toEntity(it, tripId) },
+            deleteIds,
+            legs.map { Mappers.toEntity(it, tripId) },
+        )
+
+    /** 定向写 trip 一行（名称/meta 等），不碰子表。 */
+    suspend fun updateTrip(trip: Trip) = tripDao.upsertTrip(Mappers.toEntity(trip))
+
+    /** 天气回填的定向写：只更新 days（见 TripStore.updateDays 的原因）。 */
+    override suspend fun updateDays(tripId: String, days: List<Day>) =
+        tripDao.updateDays(days.map { Mappers.toEntity(it) })
+
+    /** 读 trip → 换 meta → 写回这一行，不碰 days/stops/legs。 */
+    override suspend fun updateTripMeta(tripId: String, meta: TripMeta) {
+        val t = trip(tripId) ?: return
+        tripDao.upsertTrip(Mappers.toEntity(t.copy(meta = meta)))
+    }
 
     /** P1-2 定向写：设出发日期=trip 一行 + days 若干行，不碰 stops/legs。 */
     suspend fun setStartDate(trip: Trip, days: List<Day>) {

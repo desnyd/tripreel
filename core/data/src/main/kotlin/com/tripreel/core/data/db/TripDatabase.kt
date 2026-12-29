@@ -37,7 +37,7 @@ import com.tripreel.core.data.entity.TripEntity
         PaymentEntity::class,
         AmapCacheEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class TripDatabase : RoomDatabase() {
@@ -115,10 +115,17 @@ abstract class TripDatabase : RoomDatabase() {
             }
         }
 
+        /** v6→v7 trips 加 metaJson 列：规划范围与贴士（多城市/起终点语义/注意事项）。旧行 NULL = 默认语义。 */
+        private val MIG_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `trips` ADD COLUMN `metaJson` TEXT")
+            }
+        }
+
         fun get(context: Context): TripDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, TripDatabase::class.java, "tripreel.db")
-                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6)
+                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6, MIG_6_7)
                     .fallbackToDestructiveMigration() // 仅兜底其它未声明的旧版本路径
                     .build()
                     .also { instance = it }

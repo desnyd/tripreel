@@ -30,6 +30,8 @@ data class TripEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val revision: Long,
+    /** JSON: TripMeta（途经城市 / 起终点是否安排景点 / 注意事项）。null = 默认值，旧行与默认行等价、不占存储。 */
+    val metaJson: String? = null,
 )
 
 @Entity(tableName = "days", indices = [Index("tripId")])

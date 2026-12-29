@@ -13,6 +13,7 @@ import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.TransportMode
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.TripMeta
 import com.tripreel.core.model.WeatherInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -32,6 +33,30 @@ class MapperRoundtripTest {
         )
         val back = Mappers.fromEntity(Mappers.toEntity(stop, "t1"))
         assertEquals(stop, back)
+    }
+
+    @Test
+    fun `trip meta 往返一致 且默认值不占列`() {
+        val meta = TripMeta(
+            waypoints = listOf("苏州", "无锡"), originHasStops = false, destinationHasStops = false,
+            alongRoute = true, requirement = "上海出发玩苏州无锡再回上海",
+            tips = listOf("拙政园要预约"), climateNotes = listOf("梅雨季带伞"),
+        )
+        val trip = Trip(id = "t1", name = "江南", days = 3, meta = meta)
+        assertEquals(trip, Mappers.fromEntity(Mappers.toEntity(trip)))
+        // 默认 meta 不写 JSON：旧行（迁移后 NULL）与「新建的默认行」读出来等价
+        val plain = Trip(id = "t2", name = "x", days = 1)
+        assertNull(Mappers.toEntity(plain).metaJson)
+        assertEquals(TripMeta(), Mappers.fromEntity(Mappers.toEntity(plain)).meta)
+    }
+
+    @Test
+    fun `损坏的 metaJson 回落默认而不是让行程打不开`() {
+        val broken = Mappers.toEntity(Trip(id = "t3", name = "x", days = 1)).copy(metaJson = "{not json")
+        assertEquals(TripMeta(), Mappers.fromEntity(broken).meta)
+        // 字段多出来（新版写、旧版读）也要容忍
+        val future = broken.copy(metaJson = """{"waypoints":["苏州"],"somethingNew":1}""")
+        assertEquals(listOf("苏州"), Mappers.fromEntity(future).meta.waypoints)
     }
 
     @Test

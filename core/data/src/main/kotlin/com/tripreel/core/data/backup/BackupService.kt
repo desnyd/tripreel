@@ -79,27 +79,61 @@ class BackupService(private val repo: TripRepository) {
             .getOrElse { return ImportResult(0, "无法解析备份文件：${it.message?.take(80)}") }
         if (file.format != BackupFile.FORMAT) return ImportResult(0, "不是 tripreel 备份文件（format=${file.format}）")
         if (file.trips.isEmpty()) return ImportResult(0, "备份文件里没有行程")
-        var ok = 0
-        var failed = 0
-        for (b in file.trips) {
-            val newTripId = "t" + System.currentTimeMillis() + "-" + ok
-            val remapped = remapBundle(b, newTripId)
-            // 单个行程入库失败不拖垮整包恢复（宁多勿丢，坏包跳过并计数）
-            val saved = runCatching {
-                repo.saveAggregate(
-                    TripAggregate(remapped.trip, remapped.days, remapped.stops, remapped.legs),
-                )
+        return restoreBundles(
+            bundles = file.trips,
+            stamp = System.currentTimeMillis(),
+            save = { newTripId, remapped ->
+                repo.saveAggregate(TripAggregate(remapped.trip, remapped.days, remapped.stops, remapped.legs))
                 if (remapped.media.isNotEmpty()) repo.importMedia(newTripId, remapped.media)
                 if (remapped.packing.isNotEmpty()) repo.replacePacking(newTripId, remapped.packing)
                 if (remapped.expenses.isNotEmpty()) repo.replaceExpenses(newTripId, remapped.expenses)
                 if (remapped.payments.isNotEmpty()) repo.replacePayments(newTripId, remapped.payments)
-            }.isSuccess
-            if (saved) ok++ else failed++
-        }
-        return ImportResult(ok, if (failed > 0) "恢复 $ok 个行程，$failed 个失败（文件可能部分损坏）" else null)
+            },
+            discard = { newTripId ->
+                repo.deleteTrip(newTripId)
+                repo.replacePacking(newTripId, emptyList())
+                repo.replaceExpenses(newTripId, emptyList())
+                repo.replacePayments(newTripId, emptyList())
+            },
+        )
     }
 }
 
+/**
+ * 逐个行程恢复（抽成函数只为可注入失败的 save/discard 做单测）。
+ * - 新 ID = 「时间戳-循环下标」，**不是**成功计数：前一个失败后成功计数不涨，下一个行程会拿到同一个 ID，
+ *   把数据写进上一个半成品里。
+ * - 某个行程入库中途失败：尽力 discard 已写入的部分再计失败，不留「行程在、记账缺一半」的半成品。
+ * - 协程取消照常向外传，不当作「这个行程坏了」。
+ */
+internal suspend fun restoreBundles(
+    bundles: List<TripBundle>,
+    stamp: Long,
+    save: suspend (newTripId: String, remapped: TripBundle) -> Unit,
+    discard: suspend (newTripId: String) -> Unit,
+): ImportResult {
+    var ok = 0
+    var failed = 0
+    for ((idx, b) in bundles.withIndex()) {
+        val newTripId = "t$stamp-$idx"
+        try {
+            save(newTripId, remapBundle(b, newTripId))
+            ok++
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed++
+            // 单个行程失败不拖垮整包恢复（宁多勿丢，坏包跳过并计数）；清理本身失败也不再抛
+            try {
+                discard(newTripId)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (_: Exception) {
+            }
+        }
+    }
+    return ImportResult(ok, if (failed > 0) "恢复 $ok 个行程，$failed 个失败（文件可能部分损坏）" else null)
+}
 /** 纯函数：整包换发新 ID 并重写全部引用（dayId/stopId/legId/端点/media.stopId/packing.tripId）。 */
 fun remapBundle(b: TripBundle, newTripId: String): TripBundle {
     val dayMap = b.days.withIndex().associate { (i, d) -> d.id to "$newTripId-d${d.index}-${i}" }

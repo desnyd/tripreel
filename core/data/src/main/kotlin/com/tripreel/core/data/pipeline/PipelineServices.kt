@@ -2,6 +2,11 @@ package com.tripreel.core.data.pipeline
 
 import com.tripreel.core.ai.LlmException
 import com.tripreel.core.ai.LlmProvider
+import com.tripreel.core.ai.brief.BriefRules
+import com.tripreel.core.ai.brief.CityVisit
+import com.tripreel.core.ai.brief.TripBrief
+import com.tripreel.core.ai.draft.ClimateDraft
+import com.tripreel.core.ai.draft.ClimateQuery
 import com.tripreel.core.ai.draft.ConversionResult
 import com.tripreel.core.ai.draft.ItineraryDraft
 import com.tripreel.core.ai.draft.PoiResolver
@@ -20,8 +25,10 @@ import com.tripreel.core.model.Leg
 import com.tripreel.core.model.PaceMode
 import com.tripreel.core.model.Provenance
 import com.tripreel.core.model.Stop
+import com.tripreel.core.model.TripMeta
 import com.tripreel.core.model.WeatherInfo
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
 /**
@@ -48,7 +55,30 @@ class ItineraryDraftService(
         val foodie: Boolean = false,
         val selfDriving: Boolean = false,
         val avoid: List<String> = emptyList(),
-    )
+        /** 起点与终点之间要游览/途经的城市，按游览顺序（可带每城天数）。 */
+        val via: List<CityVisit> = emptyList(),
+        /** 起/终点城市是否安排景点：上海→北京，上海只是出发点；玩完回上海，终点上海只是返程。 */
+        val originHasStops: Boolean = false,
+        val destinationHasStops: Boolean = true,
+        /** 城市之间沿途顺路安排景点。 */
+        val alongRoute: Boolean = false,
+        /** 用户原话，随行程留档。 */
+        val requirement: String? = null,
+    ) {
+        /**
+         * 真正安排景点的城市序列（按游览顺序）。口径与需求卡摘要共用 BriefRules.visitPlan，
+         * 旧调用方不传 via/开关时退化为 [目的地]，行为与单城起草一致。
+         */
+        val visits: List<CityVisit>
+            get() = BriefRules.visitPlan(
+                TripBrief(
+                    origin = origin, destination = destination, via = via,
+                    originHasStops = originHasStops, destinationHasStops = destinationHasStops,
+                ),
+            ).ifEmpty { listOf(CityVisit(destination)) }
+
+        fun scope() = ItineraryPrompts.RouteScope(origin, destination, visits, originHasStops, destinationHasStops, alongRoute)
+    }
 
     sealed interface Outcome {
         data class Success(
@@ -65,14 +95,17 @@ class ItineraryDraftService(
       return try {
         val t0 = System.currentTimeMillis()
         onStage("联系模型（长行程要 1-3 分钟；思考型模型更久，可点取消）…")
-        val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid)
-        val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, req.extraPrefs)
+        val scope = req.scope()
+        val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid, scope)
+        val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, req.extraPrefs, scope)
         val raw = try {
             llm.completeJson(
                 system = sys,
                 user = usr,
                 onEvent = { ev -> onStage(if (ev.startsWith("已流式")) ev else "模型连接：$ev") },
             )
+        } catch (e: CancellationException) {
+            throw e // 用户点了取消：必须让取消传出去，否则会被当成「LLM 失败」弹出错误卡
         } catch (e: LlmException) {
             return Outcome.Failed("LLM", e.message ?: "调用失败")
         } catch (e: Exception) {
@@ -91,6 +124,8 @@ class ItineraryDraftService(
                     user = usr + "\n\n【重要】你上一次的输出解析失败：${e.message?.take(120)}。这次只输出符合约定 schema 的纯 JSON，不要解释、不要代码围栏。",
                     onEvent = { ev -> onStage(if (ev.startsWith("已流式")) ev else "模型连接：$ev") },
                 )
+            } catch (e2: CancellationException) {
+                throw e2
             } catch (e2: Exception) {
                 return Outcome.Failed("PARSE", "输出不是约定 JSON：${e.message?.take(100)}｜原文开头「${raw.take(160)}」")
             }
@@ -117,6 +152,8 @@ class ItineraryDraftService(
             RouteMeasureService.MeasureSummary(0, 0, 0)
         }
         Outcome.Success(req.tripId, conv.unresolved, summary)
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         Outcome.Failed("STORE", "${e.javaClass.simpleName}: ${e.message?.take(160)}")
       }
@@ -132,10 +169,45 @@ class ItineraryDraftService(
     companion object {
         internal val JSON = Json { ignoreUnknownKeys = true }
 
+        /**
+         * 用户确认过的需求简报 → 起草请求。UI 不再手拼 Request：简报是唯一入口，
+         * 终点为空（只填了途经城市）时取最后一个途经城市作为目的地。
+         */
+        fun requestFrom(tripId: String, b: TripBrief): Request = Request(
+            tripId = tripId,
+            origin = b.origin,
+            destination = b.destination.ifBlank { b.via.lastOrNull()?.name.orEmpty() },
+            days = b.days,
+            startDate = b.startDate,
+            travelersText = "${b.travelers}人",
+            travelers = b.travelers,
+            extraPrefs = b.preferences.ifBlank { null },
+            pace = b.pace,
+            foodie = b.foodie,
+            selfDriving = b.selfDriving,
+            avoid = b.avoid,
+            via = b.via,
+            originHasStops = b.originHasStops,
+            destinationHasStops = b.destinationHasStops,
+            alongRoute = b.alongRoute,
+            requirement = b.requirement,
+        )
+
         /** 骨架 → 聚合。Stop.id 统一加 tripId 前缀防跨行程撞号，Leg 端点同步重映射。 */
         fun toAggregate(conv: ConversionResult, req: Request): TripAggregate {
             val skeleton = conv.tripSkeleton
-            val trip = skeleton.toTrip(req.tripId, req.origin, req.startDate, req.pace, req.travelers)
+            // 终点取用户确认的那个，而不是模型回的 destination（多城市时模型常写成「苏州杭州」之类）
+            val trip = skeleton.toTrip(
+                req.tripId, req.origin, req.startDate, req.pace, req.travelers,
+                destination = req.destination.ifBlank { null },
+                meta = TripMeta(
+                    waypoints = req.via.map { it.name },
+                    originHasStops = req.originHasStops,
+                    destinationHasStops = req.destinationHasStops,
+                    alongRoute = req.alongRoute,
+                    requirement = req.requirement,
+                ),
+            )
             val start = req.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             val days = skeleton.days.map { sd ->
                 Day(
@@ -238,28 +310,102 @@ object NoteSplitter {
     }
 }
 
+
 /**
- * 天气回填：按天所在城市拉预报（高德仅支持未来约4天，超出留空）。
+ * 失败降级为 null，但绝不吞协程取消：runCatching 会把 CancellationException 当普通失败吃掉，
+ * 用户退出页面/点取消后协程还会继续发请求、写库。
+ */
+private suspend inline fun <T> softly(block: () -> T): T? =
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+/**
+ * 天气回填：高德预报（真实，仅覆盖未来约 4 天）优先；窗口外的日期若配了 AI，补「气候参考」
+ * （典型气温，非预报，Provenance=ai-climate，界面/路书必须标注）。进入高德窗口后真实预报会自动顶替气候参考。
+ * 只定向写 days / trip.meta，不碰站点与路段——回填期间用户可能正在拖拽编辑。
  */
 class WeatherService(
     private val amap: AMapClient,
     private val store: TripStore,
+    /** 气候参考提供者；null = 未配 AI。返回 null = 调用失败（静默跳过：天气是增强项不是必需项）。 */
+    private val climate: (suspend (List<ClimateQuery>) -> ClimateDraft?)? = null,
+    /** false = 无高德 Key：不发任何高德请求，只走气候参考。 */
+    private val amapAvailable: () -> Boolean = { true },
     private val today: () -> String,
 ) {
-    suspend fun refresh(tripId: String): Int {
-        val agg = store.loadAggregate(tripId) ?: return 0
-        var patched = 0
-        // P1-3 同城去重：5 天同城从 5 次请求降到 1 次（跨次调用另有 P0-2 缓存兜底）
-        val memo = HashMap<String, List<com.tripreel.core.amap.WeatherDaily>?>()
-        val newDays = agg.days.map { d ->
-            val city = d.city ?: agg.trip.destination ?: return@map d
-            if (d.date == null) return@map d
-            val daily = memo.getOrPut(city) { runCatching { amap.forecast(city) }.getOrNull() }
-                ?.firstOrNull { it.date == d.date } ?: return@map d
-            patched++
-            d.copy(weather = WeatherInfo(daily.dayWeather, daily.tempLowC, daily.tempHighC, com.tripreel.core.model.Provenance("amap-v3-weather", queriedAt = today())))
+    data class Result(val forecast: Int, val climate: Int) {
+        val total: Int get() = forecast + climate
+    }
+
+    suspend fun refresh(tripId: String): Int = refreshDetailed(tripId).total
+
+    suspend fun refreshDetailed(tripId: String): Result {
+        val agg = store.loadAggregate(tripId) ?: return Result(0, 0)
+        val now = today()
+        val changed = LinkedHashMap<String, Day>()
+
+        // ① 高德预报。同城去重：5 天同城 = 1 次请求（跨次调用另有响应缓存兜底）
+        var forecast = 0
+        if (amapAvailable()) {
+            val memo = HashMap<String, List<com.tripreel.core.amap.WeatherDaily>?>()
+            for (d in agg.days) {
+                val city = d.city ?: agg.trip.destination ?: continue
+                val date = d.date ?: continue
+                val daily = memo.getOrPut(city) { softly { amap.forecast(city) } }
+                    ?.firstOrNull { it.date == date } ?: continue
+                changed[d.id] = d.copy(
+                    weather = WeatherInfo(daily.dayWeather, daily.tempLowC, daily.tempHighC, Provenance("amap-v3-weather", queriedAt = now)),
+                )
+                forecast++
+            }
         }
-        if (patched > 0) store.saveAggregate(agg.copy(days = newDays))
-        return patched
+
+        // ② 气候参考：只补「今天及以后、仍没有任何天气」的天；已有气候参考的不重复烧 token
+        var climateFilled = 0
+        var notes: List<String> = emptyList()
+        val provider = climate
+        if (provider != null) {
+            val need = agg.days.filter { d ->
+                val date = d.date
+                d.id !in changed && d.weather == null && date != null && date >= now &&
+                    (d.city ?: agg.trip.destination) != null
+            }
+            val queries = need.map { ClimateQuery((it.city ?: agg.trip.destination)!!, it.date!!) }
+                .distinct().take(MAX_CLIMATE_QUERIES)
+            if (queries.isNotEmpty()) {
+                val draft = softly { provider(queries) }
+                if (draft != null) {
+                    val byKey = draft.days.associateBy { it.city to it.date }
+                    for (d in need) {
+                        val e = byKey[(d.city ?: agg.trip.destination)!! to d.date!!] ?: continue
+                        if (e.text.isBlank() && e.low == null && e.high == null) continue // 模型没把握就别硬写
+                        changed[d.id] = d.copy(
+                            weather = WeatherInfo(
+                                e.text.ifBlank { "—" }, e.low, e.high,
+                                Provenance(WeatherInfo.CLIMATE_SOURCE, queriedAt = now, note = "典型气候，非实时预报"),
+                            ),
+                        )
+                        climateFilled++
+                    }
+                    notes = draft.notes.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_CLIMATE_NOTES)
+                }
+            }
+        }
+
+        if (changed.isNotEmpty()) store.updateDays(tripId, changed.values.toList())
+        if (notes.isNotEmpty() && notes != agg.trip.meta.climateNotes) {
+            store.updateTripMeta(tripId, agg.trip.meta.copy(climateNotes = notes))
+        }
+        return Result(forecast, climateFilled)
+    }
+
+    private companion object {
+        const val MAX_CLIMATE_QUERIES = 40
+        const val MAX_CLIMATE_NOTES = 4
     }
 }

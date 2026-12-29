@@ -10,6 +10,8 @@ import com.tripreel.core.model.Stop
 import com.tripreel.core.model.StayType
 import com.tripreel.core.model.TransportMode
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.TripMeta
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -63,6 +65,59 @@ class BackupServiceTest {
         assertTrue(s.verified)
         assertEquals(26.87, s.coord!!.lat, 1e-9)
         assertEquals(TransportMode.Car, r.legs.first().mode)
+    }
+
+    @Test
+    fun `备份带 meta 往返且旧备份缺 meta 字段也能读`() {
+        val withMeta = bundle().copy(trip = bundle().trip.copy(meta = TripMeta(waypoints = listOf("束河"), alongRoute = true)))
+        val json = BACKUP_JSON.encodeToString(BackupFile.serializer(), BackupFile(exportedAt = "t", trips = listOf(withMeta)))
+        assertEquals(listOf("束河"), BACKUP_JSON.decodeFromString(BackupFile.serializer(), json).trips[0].trip.meta.waypoints)
+        // 旧版备份里 trip 没有 meta：按默认值读，不能整包恢复失败
+        val old = """{"format":"tripreel-backup","exportedAt":"t","trips":[{"trip":{"id":"a","name":"x","days":1},"days":[],"stops":[],"legs":[]}]}"""
+        assertEquals(TripMeta(), BACKUP_JSON.decodeFromString(BackupFile.serializer(), old).trips[0].trip.meta)
+    }
+
+    @Test
+    fun `恢复时失败的行程不占用 ID 且被清理，后面的行程不受影响`() = runTest {
+        val b1 = bundle()
+        val b2 = bundle().copy(trip = bundle().trip.copy(name = "第二个"))
+        val b3 = bundle().copy(trip = bundle().trip.copy(name = "第三个"))
+        val saved = mutableListOf<Pair<String, String>>()
+        val discarded = mutableListOf<String>()
+        val r = restoreBundles(
+            listOf(b1, b2, b3), stamp = 1000L,
+            save = { id, remapped ->
+                if (remapped.trip.name == "第二个") error("磁盘满")
+                saved += id to remapped.trip.name
+            },
+            discard = { discarded += it },
+        )
+        assertEquals(2, r.imported)
+        assertTrue(r.error!!.contains("1 个失败"))
+        // ID 来自循环下标：第二个失败后，第三个是 -2 而不是撞上第二个的 -1
+        assertEquals(listOf("t1000-0" to "丽江", "t1000-2" to "第三个"), saved)
+        assertEquals(listOf("t1000-1"), discarded)
+    }
+
+    @Test
+    fun `清理自己失败也不拖垮整包恢复`() = runTest {
+        val r = restoreBundles(
+            listOf(bundle(), bundle()), stamp = 1L,
+            save = { id, _ -> if (id.endsWith("-0")) error("坏包") },
+            discard = { error("清理也失败") },
+        )
+        assertEquals(1, r.imported)
+    }
+
+    @Test
+    fun `恢复时协程取消照常向外传`() = runTest {
+        var threw = false
+        try {
+            restoreBundles(listOf(bundle()), 1L, save = { _, _ -> throw kotlinx.coroutines.CancellationException("取消") }, discard = {})
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            threw = true
+        }
+        assertTrue(threw)
     }
 
     @Test

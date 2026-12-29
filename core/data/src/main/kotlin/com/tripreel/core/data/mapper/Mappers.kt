@@ -21,6 +21,7 @@ import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.TransportMode
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.TripMeta
 import com.tripreel.core.model.WeatherInfo
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -75,7 +76,16 @@ object Mappers {
         createdAt = t.createdAt,
         updatedAt = t.updatedAt,
         revision = t.revision,
+        metaJson = encodeMeta(t.meta),
     )
+
+    /** 默认 meta 不落盘：旧行（NULL）与「刚建的默认行」读出来完全等价。 */
+    fun encodeMeta(meta: TripMeta): String? =
+        meta.takeIf { it != TripMeta() }?.let { json.encodeToString(TripMeta.serializer(), it) }
+
+    /** 损坏/不认识的 JSON 回落默认值：meta 只是增强信息，不能因它让整个行程打不开。 */
+    fun decodeMeta(raw: String?): TripMeta =
+        raw?.let { runCatching { json.decodeFromString(TripMeta.serializer(), it) }.getOrNull() } ?: TripMeta()
 
     fun fromEntity(e: TripEntity) = Trip(
         id = e.id,
@@ -92,6 +102,7 @@ object Mappers {
         createdAt = e.createdAt,
         updatedAt = e.updatedAt,
         revision = e.revision,
+        meta = decodeMeta(e.metaJson),
     )
 
     // ---------- Day ----------

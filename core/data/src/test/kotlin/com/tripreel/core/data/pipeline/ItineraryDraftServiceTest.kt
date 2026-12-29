@@ -2,6 +2,11 @@ package com.tripreel.core.data.pipeline
 
 import com.tripreel.core.ai.LlmException
 import com.tripreel.core.ai.LlmProvider
+import com.tripreel.core.ai.brief.CityVisit
+import com.tripreel.core.ai.brief.TripBrief
+import com.tripreel.core.ai.draft.ClimateDraft
+import com.tripreel.core.ai.draft.ClimateEntry
+import com.tripreel.core.ai.draft.ClimateQuery
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.AmapPoi
 import com.tripreel.core.amap.RouteResult
@@ -39,7 +44,12 @@ class ItineraryDraftServiceTest {
 
     private class FakeLlm(private val reply: String, private val boom: Boolean = false) : LlmProvider {
         override val id = "fake"
+        /** 记下最后一次发给模型的提示词：多城市范围规则是否进了提示词，只能从这里验。 */
+        var lastSystem = ""
+        var lastUser = ""
         override suspend fun completeJson(system: String, user: String, imageBlocks: List<String>, maxTokens: Int, temperature: Double, onEvent: (String) -> Unit): String {
+            lastSystem = system
+            lastUser = user
             if (boom) throw LlmException("fake", "配额用尽")
             return reply
         }
@@ -166,6 +176,179 @@ class ItineraryDraftServiceTest {
         assertEquals("晴", store.saved!!.days[0].weather?.text)
         assertEquals("小雨", store.saved!!.days[1].weather?.text)
         assertEquals("amap-v3-weather", store.saved!!.days[0].weather?.provenance?.source)
+    }
+
+    // ---------- 多城市 / 起终点语义 ----------
+
+    @Test
+    fun 多城市需求经requestFrom入库meta_终点取用户确认的() = runTest {
+        val llm = FakeLlm(fixture) // 模型回的 destination 是「丽江」，与用户确认的终点不同
+        val (svc, _, store) = service(llm)
+        val brief = TripBrief(
+            origin = "上海", destination = "杭州", days = 2,
+            via = listOf(CityVisit("苏州")), alongRoute = true, requirement = "上海到杭州经苏州",
+        )
+        val out = svc.generate(ItineraryDraftService.requestFrom("t7", brief))
+        assertTrue(out is ItineraryDraftService.Outcome.Success)
+        val trip = store.saved!!.trip
+        assertEquals("杭州", trip.destination)
+        assertEquals(listOf("苏州"), trip.meta.waypoints)
+        assertEquals(false, trip.meta.originHasStops)
+        assertEquals(true, trip.meta.destinationHasStops)
+        assertEquals(true, trip.meta.alongRoute)
+        assertEquals("上海到杭州经苏州", trip.meta.requirement)
+        assertTrue(llm.lastSystem.contains("起点「上海」只是出发点"))
+        assertTrue(llm.lastUser.contains("苏州 → 杭州"))
+    }
+
+    @Test
+    fun 玩完回起点_终点只是返程时提示词与meta都如实表达() = runTest {
+        val llm = FakeLlm(fixture)
+        val (svc, _, store) = service(llm)
+        val brief = TripBrief(
+            origin = "上海", destination = "上海", destinationHasStops = false, days = 2,
+            via = listOf(CityVisit("苏州"), CityVisit("杭州")),
+        )
+        svc.generate(ItineraryDraftService.requestFrom("t8", brief))
+        assertTrue(llm.lastSystem.contains("终点「上海」只是到达/返程点"))
+        assertEquals(false, store.saved!!.trip.meta.destinationHasStops)
+        // 只有途经城市有景点：游览顺序里不含终点上海
+        assertEquals(listOf("苏州", "杭州"), brief.let { ItineraryDraftService.requestFrom("x", it).visits.map { v -> v.name } })
+    }
+
+    @Test
+    fun requestFrom_终点为空时取最后一个途经城市() {
+        val r = ItineraryDraftService.requestFrom(
+            "t", TripBrief(origin = "上海", destination = "", days = 3, via = listOf(CityVisit("苏州"), CityVisit("无锡")), preferences = "  "),
+        )
+        assertEquals("无锡", r.destination)
+        assertEquals("2人", r.travelersText)
+        assertNull(r.extraPrefs) // 空白偏好不带进提示词
+    }
+
+    @Test
+    fun 单城旧请求不加多城市规则() = runTest {
+        val llm = FakeLlm(fixture)
+        val (svc, _, store) = service(llm)
+        svc.generate(req)
+        assertTrue(!llm.lastSystem.contains("路线范围规则"))
+        assertTrue(!llm.lastUser.contains("游览城市"))
+        // 旧入口也要有合理的 trip：终点 = 请求里的终点，meta 为默认语义
+        assertEquals("丽江", store.saved!!.trip.destination)
+        assertEquals(emptyList(), store.saved!!.trip.meta.waypoints)
+    }
+
+    @Test
+    fun 模型tips与去程提示进meta() = runTest {
+        val withTips = fixture.replace(
+            "\"days\":[",
+            "\"tips\":[\"古城需预约\"],\"origin_travel\":{\"to_first\":{\"name\":\"玉龙雪山\",\"distance_km\":1500,\"minutes\":180,\"depart\":\"07:00\",\"arrive\":\"10:00\",\"mode\":\"flight\"},\"from_last\":null},\"days\":[",
+        )
+        val (svc, _, store) = service(FakeLlm(withTips))
+        svc.generate(req)
+        val tips = store.saved!!.trip.meta.tips
+        assertTrue(tips.any { it.startsWith("去程") && it.contains("航班") })
+        assertTrue("古城需预约" in tips)
+    }
+
+    @Test
+    fun 生成被取消时取消照常传出_不被当成失败() = runTest {
+        val cancelling = object : LlmProvider {
+            override val id = "cancel"
+            override suspend fun completeJson(system: String, user: String, imageBlocks: List<String>, maxTokens: Int, temperature: Double, onEvent: (String) -> Unit): String =
+                throw kotlinx.coroutines.CancellationException("用户取消")
+        }
+        val amap = FakeAMap()
+        val svc = ItineraryDraftService(cancelling, amap, RouteMeasureService(amap, { "2026-11-23" }), FakeTripStore())
+        var propagated = false
+        try {
+            svc.generate(req)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            propagated = true
+        }
+        assertTrue(propagated)
+    }
+
+    // ---------- 天气：高德预报 + 气候参考 ----------
+
+    @Test
+    fun 气候参考只补预报窗口外的天_二次刷新不再调模型_notes入meta() = runTest {
+        val amap = FakeAMap() // 预报只有 12-01 / 12-02
+        val store = FakeTripStore()
+        service(FakeLlm(fixture), amap, store).first.generate(req.copy(startDate = "2026-12-02")) // d1=12-02 有预报；d2=12-03 没有
+        var climateCalls = 0
+        val seen = mutableListOf<ClimateQuery>()
+        val weather = WeatherService(
+            amap, store,
+            climate = { qs ->
+                climateCalls++
+                seen += qs
+                ClimateDraft(days = qs.map { ClimateEntry(it.city, it.date, "多云", 5, 12) }, notes = listOf("冬季干燥", "冬季干燥", " "))
+            },
+        ) { "2026-11-23" }
+        val r = weather.refreshDetailed("t9")
+        assertEquals(1, r.forecast)
+        assertEquals(1, r.climate)
+        assertEquals(listOf(ClimateQuery("丽江", "2026-12-03")), seen) // 有真实预报的那天不浪费 token
+        val days = store.saved!!.days.sortedBy { it.index }
+        assertEquals("amap-v3-weather", days[0].weather?.provenance?.source)
+        assertEquals(false, days[0].weather?.isClimateReference)
+        assertEquals(true, days[1].weather?.isClimateReference)
+        assertEquals(5, days[1].weather?.lowC)
+        assertEquals(listOf("冬季干燥"), store.saved!!.trip.meta.climateNotes) // 去重、去空
+        weather.refreshDetailed("t9")
+        assertEquals(1, climateCalls) // 两天都有天气了，不再调模型
+    }
+
+    @Test
+    fun 无高德Key时气候参考照常工作() = runTest {
+        val amap = FakeAMap()
+        val store = FakeTripStore()
+        service(FakeLlm(fixture), amap, store).first.generate(req.copy(startDate = "2027-03-01"))
+        val weather = WeatherService(
+            amap, store,
+            climate = { qs -> ClimateDraft(qs.map { ClimateEntry(it.city, it.date, "晴", 8, 18) }) },
+            amapAvailable = { false },
+        ) { "2026-11-23" }
+        val r = weather.refreshDetailed("t9")
+        assertEquals(0, r.forecast)
+        assertEquals(2, r.climate)
+    }
+
+    @Test
+    fun 气候模型抛错不影响已有天气_也不写库() = runTest {
+        val amap = FakeAMap()
+        val store = FakeTripStore()
+        service(FakeLlm(fixture), amap, store).first.generate(req.copy(startDate = "2027-03-01"))
+        val weather = WeatherService(amap, store, climate = { error("boom") }) { "2026-11-23" }
+        assertEquals(0, weather.refreshDetailed("t9").total)
+        assertNull(store.saved!!.days[0].weather)
+    }
+
+    @Test
+    fun 气候调用被取消时取消传出() = runTest {
+        val amap = FakeAMap()
+        val store = FakeTripStore()
+        service(FakeLlm(fixture), amap, store).first.generate(req.copy(startDate = "2027-03-01"))
+        val weather = WeatherService(amap, store, climate = { throw kotlinx.coroutines.CancellationException("退出页面") }) { "2026-11-23" }
+        var propagated = false
+        try {
+            weather.refreshDetailed("t9")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            propagated = true
+        }
+        assertTrue(propagated)
+    }
+
+    @Test
+    fun 已过去的日期不查气候() = runTest {
+        val amap = FakeAMap()
+        val store = FakeTripStore()
+        service(FakeLlm(fixture), amap, store).first.generate(req.copy(startDate = "2026-01-01"))
+        var called = false
+        val weather = WeatherService(amap, store, climate = { called = true; null }, amapAvailable = { false }) { "2026-11-23" }
+        assertEquals(0, weather.refreshDetailed("t9").total)
+        assertTrue(!called)
     }
 
     @Test
