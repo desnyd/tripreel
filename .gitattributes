@@ -1,0 +1,4 @@
+# Windows 上 autocrlf=true 会把脚本改成 CRLF，Linux/CI 就跑不了
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary

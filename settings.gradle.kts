@@ -3,8 +3,8 @@
 pluginManagement {
     repositories {
         // 本机沙箱封锁 443 出站，依赖统一走华为云 80 端口聚合镜像（central + google）
-        // 换到正常网络后删除该镜像行即可回退官方仓库（见 docs/adr/0006）
-        maven("http://mirrors.huaweicloud.com/repository/maven/") {
+        // 换到正常网络后删除该镜像行即可回退官方仓库（见 docs/adr/0006）。CI 不走明文镜像，直连官方
+        if (System.getenv("CI") == null) maven("http://mirrors.huaweicloud.com/repository/maven/") {
             name = "HuaweiMirror"
             isAllowInsecureProtocol = true
         }
@@ -17,7 +17,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven("http://mirrors.huaweicloud.com/repository/maven/") {
+        if (System.getenv("CI") == null) maven("http://mirrors.huaweicloud.com/repository/maven/") {
             name = "HuaweiMirror"
             isAllowInsecureProtocol = true
         }
