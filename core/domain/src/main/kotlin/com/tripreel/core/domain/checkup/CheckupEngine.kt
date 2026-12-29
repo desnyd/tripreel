@@ -5,6 +5,7 @@ import com.tripreel.core.model.CheckupLevel
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.TransportKind
 import com.tripreel.core.model.TransportMode
 
 /**
@@ -84,9 +85,11 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
         }
 
         val measured = input.legs.filter { it.mode.usesMeasuredRoute && it.planned != null }
-        val totalKm = measured.sumOf { it.planned!!.distanceKm ?: 0.0 }
-        val totalMin = measured.sumOf { it.planned!!.durationMin ?: 0.0 }
-        val hours = totalMin / 60.0
+        // 多城市行程里一段 1200km 高铁既不是「路面长日」也不是「疲劳驾驶」：
+        // 长日只数路面在途（自驾/打车/大巴），驾驶时长只数自驾类——乘客不会疲劳驾驶。
+        val roadLegs = measured.filter { it.mode.kind == TransportKind.Road }
+        val totalKm = roadLegs.sumOf { it.planned!!.distanceKm ?: 0.0 }
+        val hours = measured.filter { it.mode.isSelfDriving }.sumOf { it.planned!!.durationMin ?: 0.0 } / 60.0
 
         when {
             totalKm > config.longDayKmRed -> findings += CheckupFinding(

@@ -69,10 +69,85 @@ class RoadbookExporterTest {
     fun `实测段直显 估算段加约前缀`() {        val measured = RouteGeometry(RouteSource.Planned, listOf(origin, dest), 643.0, 405.0, Provenance("amap-v3-driving", "2026-11-20"))
         val htmlM = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), listOf(leg(measured)), { it }, "g")
         assertContains(htmlM, "643km · 约6.7h")
-        assertFalse(htmlM.contains("→ Car 约643km")) // 实测不加「约」
+        assertFalse(htmlM.contains("→ 自驾 约643km")) // 实测不加「约」
         val est = RouteGeometry(RouteSource.StraightLine, listOf(origin, dest), 12.4, 15.0)
         val htmlE = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), listOf(leg(est)), { it }, "g")
-        assertContains(htmlE, "→ Car 约12.4km")
+        assertContains(htmlE, "→ 自驾 约12.4km") // 读者看到的是中文交通方式，不是枚举名 Car
+        assertFalse(htmlE.contains("→ Car"))
+    }
+
+    @Test
+    fun `路段备注是不可信文本必须转义`() {
+        val bad = leg(null).copy(note = "<img src=x onerror=alert(1)>")
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), listOf(bad), { it }, "g")
+        assertFalse(html.contains("<img src=x"))
+        assertContains(html, "&lt;img src=x onerror=alert(1)&gt;")
+    }
+
+    @Test
+    fun `站名里的保留字符不会截断高德链接参数`() {
+        val odd = stops().map { it.copy(name = "A&B #1") }
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day()), odd, emptyList(), { it }, "g")
+        assertContains(html, "poiname=A%26B%20%231")
+    }
+
+    @Test
+    fun `气候参考天气带标注和穿衣建议`() {
+        val w = com.tripreel.core.model.WeatherInfo("小雨", 6, 20, Provenance(com.tripreel.core.model.WeatherInfo.CLIMATE_SOURCE, "2026-11-23"))
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day().copy(weather = w)), stops(), emptyList(), { it }, "g")
+        assertContains(html, "（气候参考）")
+        assertContains(html, "👕")
+        assertContains(html, "折叠伞")
+        assertContains(html, "旅行贴士") // 全程汇总里也要提醒这是气候参考
+    }
+
+    @Test
+    fun `真实预报不带气候参考标注`() {
+        val w = com.tripreel.core.model.WeatherInfo("晴", 10, 22, Provenance("amap-v3-weather", "2026-11-23"))
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day().copy(weather = w)), stops(), emptyList(), { it }, "g")
+        assertFalse(html.contains("气候参考"))
+    }
+
+    @Test
+    fun `多城市路线与注意事项进贴士且起终点语义写明`() {
+        val trip = fixtureTrip().copy(
+            origin = "上海", destination = "杭州",
+            meta = com.tripreel.core.model.TripMeta(waypoints = listOf("苏州"), alongRoute = true, tips = listOf("拙政园需预约<b>")),
+        )
+        val html = RoadbookExporter.render(trip, listOf(day().copy(city = "苏州")), stops(), emptyList(), { it }, "g")
+        assertContains(html, "路线：上海 → 苏州 → 杭州（上海 仅出发）")
+        assertContains(html, "已安排沿途顺路景点")
+        assertContains(html, "拙政园需预约&lt;b&gt;") // tips 也是不可信文本
+        assertContains(html, "Day 1 · 古城慢游 · 苏州")
+    }
+
+    @Test
+    fun `终点只是返程时写明仅到达`() {
+        val trip = fixtureTrip().copy(
+            origin = "上海", destination = "上海",
+            meta = com.tripreel.core.model.TripMeta(waypoints = listOf("苏州", "杭州"), destinationHasStops = false),
+        )
+        val html = RoadbookExporter.render(trip, listOf(day()), stops(), emptyList(), { it }, "g")
+        assertContains(html, "（上海 仅到达）")
+    }
+
+    @Test
+    fun `没有meta也没有天气时不渲染贴士块`() {
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), emptyList(), { it }, "g")
+        assertFalse(html.contains("旅行贴士"))
+    }
+
+    @Test
+    fun `高原海拔提示进贴士`() {
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), emptyList(), { it }, "g", altitudeM = 3400.0)
+        assertContains(html, "高反")
+    }
+
+    @Test
+    fun `页脚保留生成信息并带回流落款`() {
+        val html = RoadbookExporter.render(fixtureTrip(), listOf(day()), stops(), emptyList(), { it }, "2026-11-23")
+        assertContains(html, "tripreel 生成于 2026-11-23")
+        assertContains(html, "一句话规划")
     }
 
     @Test

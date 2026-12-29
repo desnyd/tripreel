@@ -92,6 +92,43 @@ class CheckupEngineTest {
     }
 
     @Test
+    fun `多城市行程 高铁长途不算长日也不算疲劳驾驶`() {
+        // 上海→北京约 1200km / 5.5h 高铁：乘客不是司机，也不是路面长日
+        val d = day(1)
+        val findings = engine.checkDay(
+            DayCheckInput(d, listOf(leg("l1", "a", "b", 1200.0, 330.0, TransportMode.HighspeedRail)), listOf(stop("a", d.id), stop("b", d.id)), null),
+        )
+        assertTrue(findings.none { it.rule == CheckupEngine.RuleLongDay || it.rule == CheckupEngine.RuleDriveHours })
+    }
+
+    @Test
+    fun `大巴800km仍算长日但不算疲劳驾驶`() {
+        val d = day(1)
+        val findings = engine.checkDay(
+            DayCheckInput(d, listOf(leg("l1", "a", "b", 800.0, 660.0, TransportMode.Bus)), listOf(stop("a", d.id), stop("b", d.id)), null),
+        )
+        assertTrue(findings.any { it.rule == CheckupEngine.RuleLongDay })
+        assertTrue(findings.none { it.rule == CheckupEngine.RuleDriveHours })
+    }
+
+    @Test
+    fun `自驾加高铁同一天 只有自驾段计入驾驶时长`() {
+        val d = day(1)
+        val findings = engine.checkDay(
+            DayCheckInput(
+                d,
+                listOf(
+                    leg("l1", "a", "b", 100.0, 120.0, TransportMode.Car),
+                    leg("l2", "b", "c", 1200.0, 600.0, TransportMode.HighspeedRail),
+                ),
+                listOf(stop("a", d.id), stop("b", d.id), stop("c", d.id)), null,
+            ),
+        )
+        assertTrue(findings.none { it.rule == CheckupEngine.RuleDriveHours }) // 2h 驾驶，不是 12h
+        assertTrue(findings.none { it.rule == CheckupEngine.RuleLongDay })    // 路面只有 100km
+    }
+
+    @Test
     fun `未实测路线单独告警 不计里程`() {
         val d = day(1)
         val findings = engine.checkDay(

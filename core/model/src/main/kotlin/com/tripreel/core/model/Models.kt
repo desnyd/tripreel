@@ -113,7 +113,14 @@ data class WeatherInfo(
     val lowC: Int? = null,
     val highC: Int? = null,
     val provenance: Provenance,
-)
+) {
+    /** 来自 AI 的「气候参考」（窗口外日期的典型气温，不是预报）；界面和路书必须据此标注。 */
+    val isClimateReference: Boolean get() = provenance.source.startsWith(CLIMATE_SOURCE)
+
+    companion object {
+        const val CLIMATE_SOURCE = "ai-climate"
+    }
+}
 
 /** 行程：产品根实体。 */
 @Serializable
@@ -133,7 +140,40 @@ data class Trip(
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
     val revision: Long = 0,
+    /** 规划范围与贴士：多城市、起终点是否安排景点、注意事项。默认值 = 单城、起点仅出发。 */
+    val meta: TripMeta = TripMeta(),
 )
+
+/**
+ * 行程的规划范围与贴士。
+ * - waypoints：起点与终点之间要游览/途经的城市，按游览顺序
+ * - originHasStops / destinationHasStops：起点/终点城市是否安排景点
+ *   （上海→北京，上海只是出发点；玩完回上海，终点上海只是返程）
+ * - alongRoute：城市之间沿途顺路安排景点
+ */
+@Serializable
+data class TripMeta(
+    val waypoints: List<String> = emptyList(),
+    val originHasStops: Boolean = false,
+    val destinationHasStops: Boolean = true,
+    val alongRoute: Boolean = false,
+    /** 用户第一句原话，留档。 */
+    val requirement: String? = null,
+    /** 注意事项：模型 tips + 去/返程交通提示。 */
+    val tips: List<String> = emptyList(),
+    /** 气候相关注意事项（雨季/台风/严寒/高原…），随气候参考一起给出。 */
+    val climateNotes: List<String> = emptyList(),
+) {
+    /** 展示用路线「上海 → 苏州 → 杭州」：缺项跳过，相邻重复合并。 */
+    fun routeLabel(origin: String?, destination: String?): String {
+        val out = ArrayList<String>()
+        for (c in listOf(origin) + waypoints + listOf(destination)) {
+            val name = c?.takeIf { it.isNotBlank() } ?: continue
+            if (out.lastOrNull() != name) out += name
+        }
+        return out.joinToString(" → ")
+    }
+}
 
 /** 节奏模式（继承旧项目 travel_planner 的产品规则：休闲/正常/特种兵）。 */
 @Serializable
