@@ -22,7 +22,7 @@ object CheckupScore {
                 days = a.days.map { d ->
                     val ds = stopsByDay[d.id].orEmpty().sortedBy { it.order }
                     val ids = ds.map { it.id }.toSet()
-                    DayCheckInput(d, a.legs.filter { it.fromStopId in ids }, ds, AltitudeTable.lookup(d.city))
+                    DayCheckInput(d, a.legs.filter { it.toStopId in ids }, ds, AltitudeTable.lookup(d.city))
                 },
             ),
         )

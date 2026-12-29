@@ -123,7 +123,7 @@ class ItineraryDraftServiceTest {
         val measured = store.saved!!.legs.first { it.id == leg.id }
         assertEquals(RouteSource.Planned, measured.planned?.source)
         assertEquals(30.0, measured.planned!!.distanceKm!!, 1e-9)
-        assertEquals(2, amap.drivingCalls) // d1a1→d1a2 与跨天段
+        assertEquals(3, amap.drivingCalls) // d1a1→d1a2、末站→住宿、住宿→次日首站
     }
 
     @Test

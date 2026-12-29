@@ -1,5 +1,9 @@
 package com.tripreel.core.data.pipeline
 
+import com.tripreel.core.domain.checkup.ChinaHolidays
+import com.tripreel.core.domain.leg.LegSync
+import com.tripreel.core.model.LatLng
+import com.tripreel.core.model.StayType
 import com.tripreel.core.ai.LlmException
 import com.tripreel.core.ai.LlmProvider
 import com.tripreel.core.ai.brief.BriefRules
@@ -99,7 +103,7 @@ class ItineraryDraftService(
         onStage("联系模型（长行程要 1-3 分钟；思考型模型更久，可点取消）…")
         val scope = req.scope()
         val sys = ItineraryPrompts.system(req.pace, req.foodie, req.selfDriving, req.avoid, scope)
-        val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, req.extraPrefs, scope)
+        val usr = ItineraryPrompts.user(req.origin, req.destination, req.days, req.startDate ?: "日期未定", req.travelersText, listOfNotNull(req.extraPrefs, holidayNote(req.startDate, req.days)).joinToString("；").ifBlank { null }, scope)
         val raw = try {
             llm.completeJson(
                 system = sys,
@@ -145,8 +149,12 @@ class ItineraryDraftService(
         } else {
             onStage("未配高德 Key：生成文字版（跳过 POI 校验与实测）…")
         }
-        val conv = convertDraft(draft, req.tripId, if (amapOn) amapResolver() else PoiResolver { _, _ -> null })
-        val agg = toAggregate(conv, req)
+        val conv = convertDraft(draft, req.tripId, if (amapOn) amapResolver() else PoiResolver { _, _ -> null }, req.selfDriving)
+        var agg = toAggregate(conv, req)
+        // 终点城市不安排景点时，也要有最后一个景点回终点的这段路
+        val end = req.destination
+        val endCoord = if (amapOn && !req.destinationHasStops && end.isNotBlank()) softly { amap.geocodeCity(end) }?.location else null
+        agg = finishRoute(agg, end.takeIf { !req.destinationHasStops && it.isNotBlank() }, endCoord)
         // 先实测再入库：中途取消就什么都没写，不会留下半成品行程
         val (measured, summary) = if (amapOn) {
             onStage("逐段路线实测（段多时约 1 分钟）…")
@@ -192,6 +200,30 @@ class ItineraryDraftService(
             alongRoute = b.alongRoute,
             requirement = b.requirement,
         )
+
+        /** 补上「抵达终点」一站（[arriveAt] 非空时），并按住宿、终点重排路段。 */
+        fun finishRoute(agg: TripAggregate, arriveAt: String?, coord: LatLng?): TripAggregate {
+            var stops = agg.stops
+            val last = agg.days.maxByOrNull { it.index }
+            if (arriveAt != null && last != null) {
+                // 当天要回终点，模型顺手写的末晚住宿不要了
+                stops = stops.filterNot { it.dayId == last.id && it.type == StayType.Hotel }
+                val order = (stops.filter { it.dayId == last.id }.maxOfOrNull { it.order } ?: -1) + 1
+                stops = stops + LegSync.arrivalStop("${agg.trip.id}-arrive", last.id, order, arriveAt, coord)
+            }
+            return agg.copy(stops = stops, legs = LegSync.resync(agg.days, stops, agg.legs))
+        }
+
+        /** 行程落在节假日时提醒模型给车程留余量。 */
+        fun holidayNote(startDate: String?, days: Int): String? {
+            val start = startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return null
+            val busy = (0 until days).mapNotNull { i ->
+                val f = ChinaHolidays.trafficFactor(start.plusDays(i.toLong()).toString())
+                if (f > 1.0) "Day ${i + 1}×$f" else null
+            }
+            if (busy.isEmpty()) return null
+            return "节假日易堵车，这些天的公路车程按平时乘以系数安排（${busy.joinToString("、")}），早点出发，景点别排太满"
+        }
 
         /** 骨架 → 聚合。Stop.id 统一加 tripId 前缀防跨行程撞号，Leg 端点同步重映射。 */
         fun toAggregate(conv: ConversionResult, req: Request): TripAggregate {
@@ -423,4 +455,4 @@ class WeatherService(
         const val MAX_CLIMATE_QUERIES = 40
         const val MAX_CLIMATE_NOTES = 4
     }
-}
+}

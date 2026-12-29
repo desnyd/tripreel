@@ -1,5 +1,6 @@
 package com.tripreel.core.data.backup
 
+import com.tripreel.core.data.repo.Booking
 import com.tripreel.core.data.repo.Expense
 import com.tripreel.core.data.repo.Payment
 import com.tripreel.core.data.repo.TripAggregate
@@ -32,6 +33,8 @@ data class TripBundle(
     val payments: List<Payment> = emptyList(),
     /** 旧备份没有这一段：回落默认值。 */
     val settings: TripSettings = TripSettings(),
+    /** 只有文字；订单截图不进备份文件。 */
+    val bookings: List<Booking> = emptyList(),
 )
 
 @Serializable
@@ -69,6 +72,7 @@ class BackupService(private val repo: TripRepository) {
                 expenses = repo.watchExpenses(t.id).first(),
                 payments = repo.watchPayments(t.id).first(),
                 settings = repo.watchSettings(t.id).first(),
+                bookings = repo.watchBookings(t.id).first().map { it.copy(images = emptyList()) },
             )
         }
         return BACKUP_JSON.encodeToString(
@@ -93,6 +97,7 @@ class BackupService(private val repo: TripRepository) {
                 if (remapped.expenses.isNotEmpty()) repo.replaceExpenses(newTripId, remapped.expenses)
                 if (remapped.payments.isNotEmpty()) repo.replacePayments(newTripId, remapped.payments)
                 repo.saveSettings(newTripId, remapped.settings)
+                repo.saveBookings(remapped.bookings)
             },
             discard = { newTripId -> repo.deleteTrip(newTripId) },
         )
@@ -164,6 +169,7 @@ fun remapBundle(b: TripBundle, newTripId: String): TripBundle {
             filmExclude = remapFilmExclude(b.settings.filmExclude, mediaMap),
             filmOrder = remapFilmOrder(b.settings.filmOrder, stopMap, mediaMap),
         ),
+        bookings = b.bookings.mapIndexed { i, k -> k.copy(id = "bk-$newTripId-$i", tripId = newTripId, images = emptyList()) },
     )
 }
 

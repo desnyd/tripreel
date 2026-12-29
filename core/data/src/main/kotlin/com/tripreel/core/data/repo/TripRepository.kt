@@ -1,5 +1,7 @@
 package com.tripreel.core.data.repo
 
+import com.tripreel.core.domain.leg.LegSync
+import com.tripreel.core.data.dao.BookingDao
 import com.tripreel.core.data.dao.CityPinDao
 import com.tripreel.core.data.dao.ExpenseDao
 import com.tripreel.core.data.dao.MediaDao
@@ -7,6 +9,7 @@ import com.tripreel.core.data.dao.PackingDao
 import com.tripreel.core.data.dao.PaymentDao
 import com.tripreel.core.data.dao.TripDao
 import com.tripreel.core.data.dao.TripWithChildren
+import com.tripreel.core.data.entity.BookingEntity
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.ExpenseEntity
 import com.tripreel.core.data.entity.PaymentEntity
@@ -31,7 +34,30 @@ data class TripAggregate(
     val days: List<Day>,
     val stops: List<Stop>,
     val legs: List<Leg>,
-)
+) {
+    /** 这个地点所在的城市：当天写了城市用当天的，否则用目的地。 */
+    fun cityOf(stop: Stop): String? = days.firstOrNull { it.id == stop.dayId }?.city ?: trip.destination
+}
+
+enum class BookingKind(val label: String) { Hotel("住宿"), Transport("车票机票"), Ticket("门票"), Other("其他") }
+
+/** 一张订单/预约。date、endDate 为 yyyy-MM-dd，空串 = 没填；endDate 是退房日。 */
+@kotlinx.serialization.Serializable
+data class Booking(
+    val id: String,
+    val tripId: String,
+    val kind: BookingKind,
+    val title: String,
+    val date: String = "",
+    val endDate: String = "",
+    val startMinutes: Int? = null,
+    val code: String = "",
+    val note: String = "",
+    val images: List<String> = emptyList(),
+) {
+    /** 这天用不用得上：当天，或住宿期间（含退房日）。 */
+    fun isFor(day: String): Boolean = date == day || (date.isNotEmpty() && endDate.isNotEmpty() && day in date..endDate)
+}
 
 /** 足迹屏：城市坐标缓存读写窄接口。 */
 data class CityPin(
@@ -112,6 +138,7 @@ class TripRepository(
     private val cityPinDao: CityPinDao,
     private val expenseDao: ExpenseDao,
     private val paymentDao: PaymentDao,
+    private val bookingDao: BookingDao,
 ) : TripStore, CityPinStore, ExpenseStore {
     fun watchTrips(): Flow<List<Trip>> = tripDao.watchTrips().map { list -> list.map(Mappers::fromEntity) }
 
@@ -122,12 +149,16 @@ class TripRepository(
     /** 持续观察一个行程：任何写入（编辑、实测回填、天气回填）都会推来最新聚合，页面不必自己记得重载。 */
     fun watchAggregate(tripId: String): Flow<TripAggregate?> = tripDao.watchFull(tripId).map { it?.toAggregate() }
 
-    private fun TripWithChildren.toAggregate() = TripAggregate(
-        trip = Mappers.fromEntity(trip),
-        days = days.sortedBy { it.dayIndex }.map(Mappers::fromEntity),
-        stops = stops.sortedBy { it.orderIndex }.map(Mappers::fromEntity),
-        legs = legs.map(Mappers::fromEntity),
-    )
+    private fun TripWithChildren.toAggregate(): TripAggregate {
+        val legs = legs.map(Mappers::fromEntity)
+        val days = days.sortedBy { it.dayIndex }.map(Mappers::fromEntity)
+        return TripAggregate(
+            trip = Mappers.fromEntity(trip),
+            days = days,
+            stops = LegSync.timedArrivals(stops.sortedBy { it.orderIndex }.map(Mappers::fromEntity), legs, days),
+            legs = legs,
+        )
+    }
 
     /** 聚合保存：整体替换子表 + revision 自增（调用方给出未自增的 trip）。 */
     override suspend fun saveAggregate(agg: TripAggregate): Long {
@@ -234,6 +265,26 @@ class TripRepository(
         packingDao.replace(tripId, items.map(Mappers::toEntity))
 
     suspend fun setPackingChecked(id: String, checked: Boolean) = packingDao.setChecked(id, checked)
+
+    // ---------- 订单证件 ----------
+
+    fun watchBookings(tripId: String): Flow<List<Booking>> = bookingDao.watchForTrip(tripId).map { list ->
+        list.map { e ->
+            Booking(
+                e.id, e.tripId, BookingKind.entries.firstOrNull { it.name == e.kind } ?: BookingKind.Other, e.title,
+                e.date, e.endDate, e.startMinutes, e.code, e.note, e.images.split('|').filter { it.isNotEmpty() },
+            )
+        }
+    }
+
+    suspend fun saveBookings(bookings: List<Booking>) = bookingDao.upsert(
+        bookings.map { BookingEntity(it.id, it.tripId, it.kind.name, it.title, it.date, it.endDate, it.startMinutes, it.code, it.note, it.images.joinToString("|")) },
+    )
+
+    suspend fun deleteBooking(id: String) = bookingDao.delete(id)
+
+    /** 所有行程还在用的订单图片文件名。 */
+    suspend fun bookingImages(): Set<String> = bookingDao.allImages().flatMap { it.split('|') }.toSet()
 
     // ---------- City pins（足迹） ----------
 

@@ -3,6 +3,8 @@
 package com.tripreel.app.ui.editor
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,7 +37,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +53,7 @@ import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.AltitudeTable
 import com.tripreel.core.domain.guide.NextStep
 import com.tripreel.core.domain.guide.StepKind
+import com.tripreel.core.domain.leg.LegSync
 import com.tripreel.core.domain.leg.StopLayout
 import com.tripreel.core.domain.weather.ClothingAdvice
 import com.tripreel.core.model.CheckupFinding
@@ -54,6 +62,7 @@ import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.Stop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyColumnState
@@ -67,20 +76,28 @@ internal fun PlanTab(
     onStep: (StepKind) -> Unit,
     onAddStop: (dayId: String) -> Unit,
     onEditStop: (Stop) -> Unit,
+    onOpenStop: (Stop) -> Unit,
+    onOpenMap: () -> Unit,
+    onOpenBookings: () -> Unit,
     onPickMode: (Leg) -> Unit,
 ) {
     val tripId = a.trip.id
     val haptic = LocalHapticFeedback.current
-    val legFrom = remember(a) { a.legs.associateBy { it.fromStopId } }
+    // 跨天的路段显示在次日那一站上（从昨晚住宿地出发），当天内的显示在出发站下面
+    val dayOfStop = remember(a) { a.stops.associate { it.id to it.dayId } }
+    val legFrom = remember(a) { a.legs.filter { dayOfStop[it.fromStopId] == dayOfStop[it.toStopId] }.associateBy { it.fromStopId } }
+    val legIn = remember(a) { a.legs.filter { dayOfStop[it.fromStopId] != dayOfStop[it.toStopId] }.associateBy { it.toStopId } }
+    var deletingDay by remember { mutableStateOf<Day?>(null) }
     val findings by produceState<List<CheckupFinding>?>(null, a) {
         value = withContext(Dispatchers.Default) { CheckupScore.run(a) }
     }
 
     // 拖拽重排：「天头 + 站」拍平成一列；站可拖到任何天头之下（跨天），松手后由 StopLayout 反推归属
-    var rows by remember { mutableStateOf(rowsOf(a)) }
+    var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) } // 收起的天
+    var rows by remember { mutableStateOf(rowsOf(a, collapsed)) }
     // 库的 isAnyItemDragging 是普通函数非 State（2.3.2 镜像实为旧 API），用把手回调自持拖动状态
     var draggingId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(a) { if (draggingId == null) rows = rowsOf(a) } // 拖到一半时后台回填不能把列表弹回去
+    LaunchedEffect(a, collapsed) { if (draggingId == null) rows = rowsOf(a, collapsed) } // 拖到一半时后台回填不能把列表弹回去
     val lazyState = rememberLazyListState()
     val reorderState = rememberReorderableLazyColumnState(lazyState) { from, to ->
         // 按 key 找位置：回调里的 index 是整个列表的下标，前面还有「下一步」等卡片，不能直接拿来用
@@ -98,13 +115,16 @@ internal fun PlanTab(
     val latest by rememberUpdatedState(a)
     fun drop() {
         draggingId = null
-        val layout = rows.map { r ->
+        val shown = rows.filterIsInstance<EditorRow.Stop>().map { it.stop.id }.toSet()
+        val layout = rows.flatMap { r ->
             when (r) {
-                is EditorRow.Day -> StopLayout.Item.DayHeader(r.day.id)
-                is EditorRow.Stop -> StopLayout.Item.StopRef(r.stop.id)
+                // 收起的天里看不见的站也要参与排序，拖进去的排在它们后面
+                is EditorRow.Day -> listOf(StopLayout.Item.DayHeader(r.day.id)) +
+                    latest.stops.filter { it.dayId == r.day.id && it.id !in shown }.sortedBy { it.order }.map { StopLayout.Item.StopRef(it.id) }
+                is EditorRow.Stop -> listOf(StopLayout.Item.StopRef(r.stop.id))
             }
         }
-        if (StopLayout.assign(layout, latest.stops).isEmpty()) rows = rowsOf(latest) else vm.reorder(layout)
+        if (StopLayout.assign(layout, latest.stops).isEmpty()) rows = rowsOf(latest, collapsed) else vm.reorder(layout)
     }
 
     // 拖拽中告诉用户「松手会放到哪一天」：在 rows 里从被拖的站向上找最近的天头
@@ -113,7 +133,29 @@ internal fun PlanTab(
         val dayRow = (idx downTo 0).firstNotNullOfOrNull { rows.getOrNull(it) as? EditorRow.Day }
         dayRow?.let { "放到 Day ${it.day.index}" + (it.day.city?.takeIf { c -> c.isNotBlank() }?.let { c -> " · $c" } ?: "") }
     }
-    Box(Modifier.fillMaxSize()) {
+    val scope = rememberCoroutineScope()
+    val guideLines = tripGuide(a)
+    fun jumpTo(dayId: String) {
+        collapsed = collapsed - dayId
+        rows = rowsOf(a, collapsed)
+        // 天头前面的固定卡片数：下一步、按钮区，加上可能有的示例、检查、贴士
+        val head = 2 + listOf(tripId == SampleTrip.ID, findings != null, guideLines != null).count { it }
+        val at = rows.indexOfFirst { it.key == "day-$dayId" }
+        if (at >= 0) scope.launch { lazyState.scrollToItem(head + at) }
+    }
+    Column(Modifier.fillMaxSize()) {
+    if (a.days.size > 1) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val all = a.days.map { it.id }
+            val allClosed = collapsed.containsAll(all)
+            AssistChip(onClick = { collapsed = if (allClosed) emptyList() else all }, label = { Text(if (allClosed) "全部展开" else "全部收起") })
+            a.days.sortedBy { it.index }.forEach { d -> AssistChip(onClick = { jumpTo(d.id) }, label = { Text("Day ${d.index}") }) }
+        }
+    }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             state = lazyState,
             modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -139,9 +181,20 @@ internal fun PlanTab(
 
             item { NextStepCard(next, onClick = { onStep(next.kind) }) }
 
-            findings?.let { list -> item { FindingsCard(list) } }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenMap, modifier = Modifier.weight(1f)) { Text("🗺 看地图") }
+                    OutlinedButton(onClick = { vm.showRevise = true }, modifier = Modifier.weight(1f)) { Text("💬 问 AI / 改行程") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenBookings, modifier = Modifier.weight(1f)) { Text("🎫 订单证件") }
+                    OutlinedButton(onClick = { vm.openOffline() }, modifier = Modifier.weight(1f)) { Text("📥 没网也能用") }
+                }
+            }
 
-            tripGuide(a)?.let { lines ->
+            findings?.let { list -> item { FindingsCard(list, a.days) } }
+
+            guideLines?.let { lines ->
                 item {
                     var open by remember { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -169,9 +222,11 @@ internal fun PlanTab(
                             Spacer(Modifier.height(6.dp))
                             val w = d.weather
                             val dayStops = a.stops.count { it.dayId == d.id }
+                            val closed = d.id in collapsed
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     buildString {
+                                        append(if (closed) "▸ " else "▾ ")
                                         append("Day ${d.index}")
                                         d.date?.let { append(" · ${it.takeLast(5)}") }
                                         d.title?.let { append(" · $it") }
@@ -183,14 +238,18 @@ internal fun PlanTab(
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f)
+                                        .clickable { collapsed = if (closed) collapsed - d.id else collapsed + d.id }
+                                        .padding(vertical = 8.dp),
                                 )
-                                if (dayStops == 0 && a.days.size > 1) {
-                                    TextButton(onClick = { vm.deleteEmptyDay(d) }) { Text("删除这天") }
+                                if (a.days.size > 1) {
+                                    TextButton(onClick = { if (dayStops == 0) vm.deleteDay(d) else deletingDay = d }) { Text("删除这天") }
                                 }
                                 TextButton(onClick = { onAddStop(d.id) }) { Text("＋ 加地点") }
                             }
-                            ClothingAdvice.forDay(w)?.let { adv ->
+                            if (closed) {
+                                if (dayStops > 0) Text("$dayStops 个地点，点标题展开", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else ClothingAdvice.forDay(w)?.let { adv ->
                                 Text(
                                     "👕 ${adv.outfit}" + adv.notes.joinToString("") { "\n· $it" },
                                     style = MaterialTheme.typography.bodySmall,
@@ -209,8 +268,13 @@ internal fun PlanTab(
                     is EditorRow.Stop -> {
                         val s = row.stop
                         ReorderableItem(reorderState, key = s.id) { isDragging ->
+                            val incoming = legIn[s.id]
                             StopRow(
                                 s, legFrom[s.id],
+                                date = a.days.firstOrNull { it.id == s.dayId }?.date,
+                                incoming = incoming,
+                                incomingFrom = incoming?.let { l -> a.stops.firstOrNull { it.id == l.fromStopId } },
+                                onPickIncoming = { incoming?.let(onPickMode) },
                                 dragging = isDragging,
                                 dragModifier = Modifier.longPressDraggableHandle(
                                     onDragStarted = {
@@ -224,6 +288,7 @@ internal fun PlanTab(
                                 onDelete = { vm.deleteStop(s) },
                                 onPickMode = { legFrom[s.id]?.let(onPickMode) },
                                 onEdit = { onEditStop(s) },
+                                onOpen = { onOpenStop(s) },
                             )
                         }
                     }
@@ -231,8 +296,23 @@ internal fun PlanTab(
             }
 
             item {
+                val end = a.trip.destination?.takeIf { it.isNotBlank() }
+                if (end != null && a.stops.isNotEmpty() && a.stops.none(LegSync::isArrival)) {
+                    TextButton(onClick = { vm.addArrival() }, modifier = Modifier.fillMaxWidth()) { Text("＋ 补上到终点「$end」的路程") }
+                }
                 TextButton(onClick = { vm.addDay() }, modifier = Modifier.fillMaxWidth()) { Text("＋ 再加一天") }
             }
+        }
+        deletingDay?.let { d ->
+            AlertDialog(
+                onDismissRequest = { deletingDay = null },
+                title = { Text("删除 Day ${d.index}？") },
+                text = { Text("当天的 ${a.stops.count { it.dayId == d.id }} 个地点会一起删掉，后面的天和日期往前接。不能撤销。") },
+                confirmButton = {
+                    TextButton(onClick = { deletingDay = null; vm.deleteDay(d) }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { deletingDay = null }) { Text("取消") } },
+            )
         }
         if (dropHint != null) {
             Surface(
@@ -250,18 +330,20 @@ internal fun PlanTab(
             }
         }
     }
+    }
 }
 
-private fun rowsOf(a: TripAggregate): List<EditorRow> {
+private fun rowsOf(a: TripAggregate, collapsed: List<String>): List<EditorRow> {
     val byDay = a.stops.groupBy { it.dayId }
     return a.days.sortedBy { it.index }.flatMap { d ->
-        listOf(EditorRow.Day(d)) + byDay[d.id].orEmpty().sortedBy { it.order }.map { EditorRow.Stop(it) }
+        listOf(EditorRow.Day(d)) + byDay[d.id].orEmpty().filter { d.id !in collapsed }.sortedBy { it.order }.map { EditorRow.Stop(it) }
     }
 }
 
 /** 行程检查：随行程实时更新。有红灯时默认展开，否则收成一行。 */
 @Composable
-private fun FindingsCard(list: List<CheckupFinding>) {
+private fun FindingsCard(list: List<CheckupFinding>, days: List<Day>) {
+    val dayNo = days.associate { it.id to it.index }
     val issues = list.count { it.level != CheckupLevel.Green }
     var open by remember { mutableStateOf(list.any { it.level == CheckupLevel.Red }) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -274,7 +356,7 @@ private fun FindingsCard(list: List<CheckupFinding>) {
             } else {
                 Text("行程检查：$issues 处要留意" + if (open) " ▾" else " ▸", style = MaterialTheme.typography.titleMedium)
             }
-            if (open) list.forEach { f -> FindingRow(f) }
+            if (open) list.sortedBy { dayNo[it.dayId] }.forEach { f -> FindingRow(f, dayNo[f.dayId]) }
         }
     }
 }
@@ -321,7 +403,7 @@ private fun NextStepCard(step: NextStep, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FindingRow(f: CheckupFinding) {
+private fun FindingRow(f: CheckupFinding, day: Int?) {
     val color = when (f.level) {
         CheckupLevel.Red -> MaterialTheme.colorScheme.error
         CheckupLevel.Yellow -> TripReel.warn
@@ -330,8 +412,7 @@ private fun FindingRow(f: CheckupFinding) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("●", color = color)
         Column(Modifier.padding(start = 8.dp)) {
-            Text(f.message, style = MaterialTheme.typography.bodyMedium)
-            f.measured?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Text((day?.let { "Day $it · " } ?: "") + f.message, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

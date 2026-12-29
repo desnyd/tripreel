@@ -341,8 +341,8 @@ private fun BriefCard(
                     label = { Text("总天数") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
-                    brief.travelers.toString(),
-                    { v -> edit { it.copy(travelers = v.filter(Char::isDigit).take(2).toIntOrNull() ?: 1) } },
+                    if (brief.travelers == 0) "" else brief.travelers.toString(),
+                    { v -> edit { it.copy(travelers = v.filter(Char::isDigit).take(2).toIntOrNull() ?: 0) } },
                     label = { Text("人数") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
             }

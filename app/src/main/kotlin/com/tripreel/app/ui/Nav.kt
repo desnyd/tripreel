@@ -15,6 +15,7 @@ sealed interface Dest {
     data class Map(val tripId: String) : Dest
     data class Media(val tripId: String) : Dest
     data class Film(val tripId: String) : Dest
+    data class Bookings(val tripId: String) : Dest
     data class YearFilm(val year: Int) : Dest
     /** quickAdd：途中「记一笔」进来，直接打开录入框。 */
     data class Expense(val tripId: String, val quickAdd: Boolean = false) : Dest
@@ -32,6 +33,7 @@ internal object DestCodec {
         is Dest.Map -> "map:" + d.tripId
         is Dest.Media -> "media:" + d.tripId
         is Dest.Film -> "film:" + d.tripId
+        is Dest.Bookings -> "bookings:" + d.tripId
         is Dest.YearFilm -> "year:" + d.year
         is Dest.Expense -> "expense:" + d.tripId // quickAdd 是一次性的，恢复时不再弹
     }
@@ -48,6 +50,7 @@ internal object DestCodec {
             "map" -> Dest.Map(arg)
             "media" -> Dest.Media(arg)
             "film" -> Dest.Film(arg)
+            "bookings" -> Dest.Bookings(arg)
             "year" -> arg.toIntOrNull()?.let { Dest.YearFilm(it) }
             "expense" -> Dest.Expense(arg)
             else -> null

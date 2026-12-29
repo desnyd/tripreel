@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tripreel.app.tracker.TrackRecorder
+import com.tripreel.app.ui.booking.BookingCard
+import com.tripreel.core.data.repo.Booking
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.RoadbookNumbers.clock
 import com.tripreel.core.domain.export.AmapLink
@@ -51,10 +54,15 @@ internal fun OnTripTab(
     toGcj: (LatLng) -> LatLng,
     rec: TrackRecorder.RecState,
     leftoverTrack: Boolean,
+    bookings: List<Booking>,
     onToggleRecord: () -> Unit,
     onReviewTrack: () -> Unit,
     onQuickExpense: () -> Unit,
     onOpenPacking: () -> Unit,
+    onOpenStop: (Stop) -> Unit,
+    onNearby: () -> Unit,
+    onAsk: () -> Unit,
+    onOpenBookings: () -> Unit,
 ) {
     val context = LocalContext.current
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -68,6 +76,7 @@ internal fun OnTripTab(
     val day = today ?: a.days.minByOrNull { it.index }
     val stops = a.stops.filter { it.dayId == day?.id }.sortedBy { it.order }
     val next = if (today != null) OnTrip.next(stops, now.hour * 60 + now.minute) else stops.firstOrNull()
+    val dayBookings = day?.date?.let { d -> bookings.filter { it.isFor(d) } }.orEmpty()
     val legTo = a.legs.associateBy { it.toStopId }
     fun modeTo(s: Stop) = legTo[s.id]?.mode ?: a.trip.transportMode
     fun navigate(s: Stop) { s.coord?.let { openNavigation(context, toGcj(it), s.name, modeTo(s)) } }
@@ -110,8 +119,17 @@ internal fun OnTripTab(
                         Button(onClick = { navigate(next) }, enabled = next.coord != null, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
                             Text(if (next.coord != null) "导航过去" else "还没定位，去「行前」补上", style = MaterialTheme.typography.titleMedium)
                         }
+                        OutlinedButton(onClick = { onOpenStop(next) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("看介绍和攻略") }
                     }
                 }
+            }
+        }
+        items(dayBookings, key = { it.id }) { BookingCard(it, day = day.date) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onNearby, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("附近") }
+                OutlinedButton(onClick = onAsk, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("问 AI") }
+                OutlinedButton(onClick = onOpenBookings, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) { Text("订单") }
             }
         }
         item {
@@ -146,7 +164,7 @@ internal fun OnTripTab(
         }
         items(stops, key = { it.id }) { s ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).clickable { onOpenStop(s) }.heightIn(min = 48.dp), Arrangement.Center) {
                     Text(
                         listOfNotNull(s.startMinutes?.let { clock(it) }, s.name).joinToString("  "),
                         style = MaterialTheme.typography.titleMedium,
@@ -166,7 +184,7 @@ private fun notTodayNote(a: TripAggregate, today: LocalDate): String {
 }
 
 /** 优先拉起高德 App，没装就开网页版。[to] 已是 GCJ-02。 */
-private fun openNavigation(context: Context, to: LatLng, name: String, mode: TransportMode) {
+internal fun openNavigation(context: Context, to: LatLng, name: String, mode: TransportMode) {
     fun open(uri: String, pkg: String?) =
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     try {

@@ -48,7 +48,7 @@ data class DayCheckInput(
 data class CheckupTripInput(
     val trip: Trip,
     val days: List<DayCheckInput>,
-    val holidayCalendar: HolidayCalendar = HolidayCalendar.None,
+    val holidayCalendar: HolidayCalendar = ChinaHolidays,
 )
 
 class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
@@ -89,7 +89,7 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
         // 长日只数路面在途（自驾/打车/大巴），驾驶时长只数自驾类——乘客不会疲劳驾驶。
         val roadLegs = measured.filter { it.mode.kind == TransportKind.Road }
         val totalKm = roadLegs.sumOf { it.planned!!.distanceKm ?: 0.0 }
-        val hours = measured.filter { it.mode.isSelfDriving }.sumOf { it.planned!!.durationMin ?: 0.0 } / 60.0
+        val hours = measured.filter { it.mode.isSelfDriving }.sumOf { it.planned!!.durationMin ?: 0.0 } * ChinaHolidays.trafficFactor(input.day.date) / 60.0
 
         when {
             totalKm > config.longDayKmRed -> findings += CheckupFinding(
@@ -106,12 +106,12 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
         when {
             hours > config.driveHoursRed -> findings += CheckupFinding(
                 CheckupLevel.Red, RuleDriveHours,
-                "单日驾驶 ${hours.oneDecimal()}h 超过 ${config.driveHoursRed.toInt()}h，疲劳驾驶红线",
+                "单日驾驶 ${hours.oneDecimal()}h 超过 ${config.driveHoursRed.toInt()}h，疲劳驾驶红线${longestDrive(input)}",
                 dayId = dayId, measured = hours.toString(),
             )
             hours > config.driveHoursWarn -> findings += CheckupFinding(
                 CheckupLevel.Yellow, RuleDriveHours,
-                "单日驾驶 ${hours.oneDecimal()}h 接近 ${config.driveHoursWarn.toInt()}h 上限",
+                "单日驾驶 ${hours.oneDecimal()}h 超过建议的 ${config.driveHoursWarn.toInt()}h${longestDrive(input)}",
                 dayId = dayId, measured = hours.toString(),
             )
         }
@@ -120,15 +120,28 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
         return findings
     }
 
+    private fun longestDrive(input: DayCheckInput): String {
+        val leg = input.legs.filter { it.mode.isSelfDriving }.maxByOrNull { it.planned?.durationMin ?: 0.0 } ?: return ""
+        val min = leg.planned?.durationMin ?: return ""
+        val names = input.stops.associate { it.id to it.name }
+        // 跨天段的起点在前一天，查不到名字时只报终点
+        val to = names[leg.toStopId] ?: return ""
+        val from = names[leg.fromStopId]?.let { "「$it」→" } ?: "前往"
+        return "；最长一段 $from「$to」约 ${(min / 60).oneDecimal()}h"
+    }
+
     /** 每连续驾驶 restIntervalDrivingH 必须有 ≥restBreakMin 的有效停留。 */
     private fun checkRestRhythm(input: DayCheckInput): List<CheckupFinding> {
         val findings = mutableListOf<CheckupFinding>()
         val stopById = input.stops.associateBy { it.id }
         var sinceRestMin = 0.0
+        var since: String? = null // 本轮连续驾驶的起点
         for (leg in input.legs) {
             // 只有自驾类载具计入疲劳驾驶（大巴/火车上可以休息）
             if (!leg.mode.isSelfDriving) continue
-            sinceRestMin += leg.planned?.durationMin ?: continue
+            val min = leg.planned?.durationMin ?: continue
+            if (sinceRestMin == 0.0) since = stopById[leg.fromStopId]?.name
+            sinceRestMin += min
             val arrival = stopById[leg.toStopId]
             val stay = if (arrival != null && arrival.startMinutes != null && arrival.endMinutes != null) {
                 arrival.endMinutes!! - arrival.startMinutes!!
@@ -137,7 +150,7 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
             if (sinceRestMin >= config.restIntervalDrivingH * 60) {
                 findings += CheckupFinding(
                     CheckupLevel.Yellow, RuleRestRhythm,
-                    "连续驾驶已 ${sinceRestMin.toInt()} 分钟未有效休息（建议每 ${config.restIntervalDrivingH.toInt()}h 停车 ${config.restBreakMin} 分钟）",
+                    (since?.let { "「$it」" } ?: "出发") + "→「${arrival?.name ?: "下一站"}」连续驾驶 ${sinceRestMin.toInt()} 分钟未有效休息（建议每 ${config.restIntervalDrivingH.toInt()}h 停车 ${config.restBreakMin} 分钟）",
                     dayId = input.day.id, legId = leg.id,
                 )
                 sinceRestMin = 0.0 // 一次越界只报一次，再累计再报
@@ -186,7 +199,7 @@ class CheckupEngine(val config: CheckupConfig = CheckupConfig()) {
         return listOf(
             CheckupFinding(
                 CheckupLevel.Yellow, RuleHolidayCheck,
-                "${date} 为法定节假日，需核验：景区预约、酒店涨价、易堵路段（按国务院通知口径）",
+                "${date} 为法定节假日：容易堵车，车程多预留时间；景区提前预约，酒店涨价",
                 dayId = input.day.id,
             ),
         )

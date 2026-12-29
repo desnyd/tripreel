@@ -9,6 +9,7 @@ import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
+import com.tripreel.core.data.entity.BookingEntity
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.DayEntity
 import com.tripreel.core.data.entity.ExpenseEntity
@@ -237,6 +238,21 @@ interface ExpenseDao {
         clear(tripId)
         insertAll(expenses)
     }
+}
+
+@Dao
+interface BookingDao {
+    @Query("SELECT * FROM bookings WHERE tripId = :tripId ORDER BY date = '', date, startMinutes")
+    fun watchForTrip(tripId: String): Flow<List<BookingEntity>>
+
+    @Upsert
+    suspend fun upsert(bookings: List<BookingEntity>)
+
+    @Query("DELETE FROM bookings WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("SELECT images FROM bookings WHERE images != ''")
+    suspend fun allImages(): List<String>
 }
 
 @Dao

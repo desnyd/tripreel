@@ -14,6 +14,7 @@ interface AmapCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(entry: AmapCacheEntity)
 
-    @Query("DELETE FROM amap_cache WHERE fetchedAt < :olderThan")
+    /** guide- 开头的是给用户存着离线看的攻略，不算缓存，不清。 */
+    @Query("DELETE FROM amap_cache WHERE fetchedAt < :olderThan AND `key` NOT LIKE 'guide-%'")
     suspend fun prune(olderThan: Long)
 }

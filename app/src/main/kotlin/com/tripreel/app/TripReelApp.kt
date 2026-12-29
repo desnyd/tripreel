@@ -15,6 +15,7 @@ class TripReelApp : Application() {
         super.onCreate()
         installCrashLog()
         container.migrateLegacyTripSettings()
+        container.sweepBookingImages()
         // 每日提醒闹钟（幂等）。真正发不发由触发时的「提醒开关 + 通知权限」决定，这里只负责排上
         runCatching { com.tripreel.app.notify.Notifier.scheduleDailyCheck(this) }
     }

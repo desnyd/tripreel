@@ -1,5 +1,7 @@
 package com.tripreel.core.data.backup
 
+import com.tripreel.core.data.repo.Booking
+import com.tripreel.core.data.repo.BookingKind
 import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
@@ -56,6 +58,23 @@ class BackupServiceTest {
         assertEquals(r.stops[0].id, r.media[0].stopId)
         assertNull(r.media[1].stopId)
         assertTrue(r.packing.all { it.tripId == "tNew" })
+    }
+
+    @Test
+    fun `订单跟着新行程走，但不引用原机图片`() {
+        val old = Booking("b1", "tOld", BookingKind.Hotel, "古城客栈", date = "2026-05-01", code = "A1", images = listOf("x.jpg"))
+        val k = remapBundle(bundle().copy(bookings = listOf(old)), "tNew").bookings.single()
+        assertEquals("tNew", k.tripId)
+        assertTrue(k.id != "b1")
+        assertEquals("A1", k.code)
+        assertTrue(k.images.isEmpty())
+    }
+
+    @Test
+    fun `住宿在入住到退房之间每天都显示，没填日期的不显示`() {
+        val k = Booking("b1", "t", BookingKind.Hotel, "客栈", date = "2026-05-01", endDate = "2026-05-03")
+        assertEquals(listOf(false, true, true, true, false), listOf("2026-04-30", "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04").map(k::isFor))
+        assertTrue(!k.copy(date = "", endDate = "").isFor("2026-05-01"))
     }
 
     @Test

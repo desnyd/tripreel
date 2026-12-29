@@ -7,10 +7,13 @@ import com.tripreel.core.ai.LlmConfig
 import com.tripreel.core.ai.LlmKind
 import com.tripreel.core.ai.LlmProvider
 import com.tripreel.core.ai.createProvider
+import com.tripreel.core.ai.SpotGuide
 import com.tripreel.core.ai.generateClimate
+import com.tripreel.core.ai.generateSpotGuide
 import com.tripreel.app.analytics.LocalFunnel
 import com.tripreel.app.film.FilmExports
 import com.tripreel.app.jobs.DraftJobs
+import com.tripreel.app.ui.booking.BookingFiles
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.CoordTransform
 import com.tripreel.core.amap.OkHttpAMapClient
@@ -24,14 +27,19 @@ import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.data.secret.AndroidKeystoreApiKeyStore
 import com.tripreel.core.data.secret.ApiKeyStore
 import com.tripreel.core.model.LatLng
+import com.tripreel.core.model.Stop
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** AI 用途（Q5：每个功能可选模型，未单独配置则回落到全局默认）。 */
-enum class AiFeature { DRAFT, COPY, PACKING, CAPTION, RECEIPT }
+enum class AiFeature { DRAFT, COPY, PACKING, CAPTION, RECEIPT, GUIDE }
 
 /**
  * 手动依赖图（无 Hilt：模块边界即测试缝，ADR-0001 本地优先）。
@@ -41,7 +49,7 @@ class AppContainer(app: Application) {
     val appCtx: Context = app.applicationContext
 
     private val db = TripDatabase.get(app)
-    val repo = TripRepository(db.tripDao(), db.mediaDao(), db.packingDao(), db.cityPinDao(), db.expenseDao(), db.paymentDao())
+    val repo = TripRepository(db.tripDao(), db.mediaDao(), db.packingDao(), db.cityPinDao(), db.expenseDao(), db.paymentDao(), db.bookingDao())
 
     /** 不跟页面走的小写入（设置项等）：主线程排队保证先后顺序，用户立刻返回也不会丢最后一次输入。 */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -207,6 +215,45 @@ class AppContainer(app: Application) {
 
     fun draftServiceOrNull(): ItineraryDraftService? =
         provider(AiFeature.DRAFT)?.let { ItineraryDraftService(it, amap, measure, repo, amapAvailable = { amapConfigured() }) }
+
+    private val guideStore = RoomAmapCache(db.amapCacheDao())
+    private val guideJobs = HashMap<String, Deferred<SpotGuide>>() // 只在主线程读写
+
+    /**
+     * 地点介绍与攻略：先读本机存的（断网也能看），没有才问 AI。没配 AI 返回 null，生成失败抛异常。
+     * 生成不跟面板走：中途关掉也会写进本机，马上再点开则接着等同一次请求。只在主线程调用。
+     */
+    suspend fun spotGuide(stop: Stop, city: String?, refresh: Boolean): SpotGuide? {
+        if (!refresh) savedGuide(stop, city)?.let { return it }
+        val key = guideKey(stop, city)
+        val running = guideJobs[key]
+        if (running != null) return running.await()
+        val llm = provider(AiFeature.GUIDE) ?: return null
+        val job = appScope.async {
+            generateSpotGuide(llm, stop.name, city, stop.type.name).also { guideStore.put(key, it.encode()) }
+        }
+        guideJobs[key] = job
+        job.invokeOnCompletion { appScope.launch { guideJobs.remove(key, job) } }
+        return job.await()
+    }
+
+    /** 已经存在本机的攻略；没有返回 null，不会去问 AI。 */
+    suspend fun savedGuide(stop: Stop, city: String?): SpotGuide? = guideStore.get(guideKey(stop, city), Long.MAX_VALUE)?.let(SpotGuide::decode)
+
+    private fun guideKey(stop: Stop, city: String?) = "guide-v1|${city.orEmpty()}|${stop.name}|${stop.type.name}"
+
+    /** 删行程，连同它的订单截图。 */
+    fun deleteTrip(tripId: String) {
+        appScope.launch {
+            val images = repo.watchBookings(tripId).first().flatMap { it.images }
+            repo.deleteTrip(tripId)
+            withContext(Dispatchers.IO) { BookingFiles.delete(appCtx, images) }
+        }
+    }
+
+    fun sweepBookingImages() {
+        appScope.launch(Dispatchers.IO) { runCatching { BookingFiles.sweep(appCtx, repo.bookingImages()) } }
+    }
 
     companion object {
         const val KEY_AMAP = "amap"

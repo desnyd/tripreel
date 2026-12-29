@@ -157,10 +157,10 @@ fun TripListScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除「${t.name}」？") },
-            text = { Text("行程与挂接的照片引用将一并删除（照片文件本身不动）。") },
+            text = { Text("行程、记账和存在 App 里的订单截图会一并删除（相册里的照片不动）。") },
             confirmButton = {
                 TextButton(onClick = {
-                    scope.launch { container.repo.deleteTrip(t.id) }
+                    container.deleteTrip(t.id)
                     pendingDelete = null
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },

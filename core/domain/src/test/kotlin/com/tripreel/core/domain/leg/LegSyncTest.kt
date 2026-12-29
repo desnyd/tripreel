@@ -89,24 +89,43 @@ class LegSyncTest {
     }
 
     @Test
-    fun `住宿和无坐标餐饮不进游览链`() {
+    fun `无坐标餐饮不进游览链 住宿串起前后两天`() {
         val stops = listOf(
             stop("A", "d1", 1),
             stop("lunch", "d1", 2, StayType.Restaurant, coord = null),
             stop("hotel", "d1", 3, StayType.Hotel),
             stop("B", "d2", 1),
         )
-        assertEquals(listOf("A" to "B"), pairs(LegSync.resync(listOf(d1, d2), stops, emptyList())))
+        assertEquals(listOf("A" to "hotel", "hotel" to "B"), pairs(LegSync.resync(listOf(d1, d2), stops, emptyList())))
     }
 
     @Test
-    fun `有坐标的餐馆进链 带坐标的住宿仍不进链`() {
+    fun `有坐标的餐馆进链 最后一晚住宿不进链`() {
         val stops = listOf(
             stop("A", "d1", 1),
             stop("eat", "d1", 2, StayType.Restaurant),
             stop("hotel", "d1", 3, StayType.Hotel),
         )
         assertEquals(listOf("A" to "eat"), pairs(LegSync.resync(listOf(d1), stops, emptyList())))
+    }
+
+    @Test
+    fun `次日首站从前一晚住宿出发`() {
+        val stops = listOf(stop("A", "d1", 1), stop("hotel", "d1", 2, StayType.Hotel), stop("B", "d2", 1))
+        assertEquals(listOf("A" to "hotel", "hotel" to "B"), pairs(LegSync.resync(listOf(d1, d2), stops, emptyList())))
+    }
+
+    @Test
+    fun `新地点排在住宿前面`() {
+        val day = listOf(stop("A", "d1", 1), stop("hotel", "d1", 2, StayType.Hotel))
+        val out = LegSync.appendToDay(day, stop("B", "d1", 0))
+        assertEquals(listOf("B" to 2, "hotel" to 3), out.map { it.id to it.order })
+    }
+
+    @Test
+    fun `节假日首日末日最堵 平日不加`() {
+        val f = com.tripreel.core.domain.checkup.ChinaHolidays::trafficFactor
+        assertEquals(listOf(1.3, 1.5, 1.2, 1.4, 1.0), listOf("2027-04-30", "2027-05-01", "2027-05-03", "2027-05-05", "2027-05-12").map { f(it) })
     }
 
     @Test

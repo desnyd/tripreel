@@ -170,6 +170,25 @@ data class ExpenseEntity(
     @ColumnInfo(defaultValue = "1.0") val rateToCny: Double = 1.0,
 )
 
+/** 订单证件（v9）：酒店/车票/门票。images 是私有目录里的文件名，「|」分隔。 */
+@Entity(
+    tableName = "bookings",
+    indices = [Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
+data class BookingEntity(
+    @PrimaryKey val id: String,
+    val tripId: String,
+    val kind: String,
+    val title: String,
+    val date: String,
+    val endDate: String,
+    val startMinutes: Int?,
+    val code: String,
+    val note: String,
+    val images: String,
+)
+
 /** 结算记录（v5）：fromName 给 toName 转了 amountCents，用于把 AA 净额往下冲。 */
 @Entity(
     tableName = "payments",

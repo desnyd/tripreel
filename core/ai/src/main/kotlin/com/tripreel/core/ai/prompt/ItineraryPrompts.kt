@@ -40,6 +40,10 @@ object ItineraryPrompts {
         } else {
             "交通方式=公共交通：每个景点填transit（如何到达），parking留null。"
         }).append('\n')
+        if (selfDriving) {
+            append("全程自驾（优先级高于下面的高铁/飞机建议）：arrive_from_prev、origin_travel、travel_to_next的mode一律填car，里程时长按开车估算；")
+            append("tips不写高铁、火车、购票内容。长途日请拆分，单日驾驶尽量不超过8小时。\n")
+        }
         if (foodie) {
             append("美食偏好开启：每天lunch_options与dinner_options各给3-5家餐馆，")
             append("字段{name,cuisine,avg_price,dianping_rating,distance_note}；")
@@ -143,6 +147,17 @@ object ItineraryPrompts {
             "规则：每个输入行输出一条，city/date原样照抄；text用最常见的天气短语（晴/多云/阴/小雨/中雨/雷阵雨/小雪/雾…）；" +
             "low=典型日最低温、high=典型日最高温，整数摄氏度；没把握就填null，不要编造；" +
             "notes至多4条，只写与这些地点和季节强相关的注意事项（雨季/台风/高温/严寒/高原反应/雾雪封路/景区季节性关闭等），不写空话。"
+
+    // ---------- 地点介绍与攻略 ----------
+
+    const val SPOT_GUIDE_SYSTEM: String =
+        "你是熟悉中国各地的资深导游。输入是一个地点。写给正要去玩的人看，只输出纯JSON。\n" +
+            """结构：{"known":true,"intro":"","highlights":[""],"route":[""],"duration":"","best_time":"","tips":[""]}""" + "\n" +
+            "规则：intro 80-150字，讲清这是什么、为什么值得去；highlights 2-5条最值得看/吃/体验的；" +
+            "route 3-6步经典玩法，按先后顺序，写具体的点位和走法（餐厅写招牌菜和点法，酒店可留空）；" +
+            "duration 建议停留多久；best_time 一天中或一年中的最佳时段；tips 2-5条实用提醒（预约、排队、穿着、避坑）。" +
+            "票价、营业时间、电话这类会变的信息不要写具体数字，提醒查官方公告。" +
+            "不认识这个地方，或分不清是哪一个，就只输出{\"known\":false}，绝不编造。"
 
     // ---------- 打包清单 ----------
 

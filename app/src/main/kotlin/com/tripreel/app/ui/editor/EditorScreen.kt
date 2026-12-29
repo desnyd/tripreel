@@ -51,15 +51,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.tripreel.app.di.AppContainer
 import com.tripreel.app.tracker.TrackRecorder
+import com.tripreel.app.location.Locator
+import com.tripreel.app.ui.nearby.NearbySheet
+import com.tripreel.app.ui.place.PlaceSheet
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.RoadbookNumbers
 import com.tripreel.core.domain.guide.NextSteps
+import com.tripreel.core.domain.guide.OnTrip
 import com.tripreel.core.domain.guide.StepKind
 import com.tripreel.core.domain.guide.TripStage
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.Stop
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneOffset
 
 /**
@@ -75,17 +80,21 @@ fun EditorScreen(
     onOpenMap: () -> Unit,
     onOpenMedia: () -> Unit,
     onOpenFilm: () -> Unit,
+    onOpenBookings: () -> Unit,
     onOpenExpense: (quickAdd: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val agg by vm.agg.collectAsState()
     val packingCount by vm.packingCount.collectAsState()
+    val bookings by vm.bookings.collectAsState()
     val mediaCount by vm.mediaCount.collectAsState()
     val rec by TrackRecorder.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     var picked by rememberSaveable { mutableStateOf<TripStage?>(null) }
     var addStopDayId by remember { mutableStateOf<String?>(null) }
     var editStop by remember { mutableStateOf<Stop?>(null) }
+    var openStopId by rememberSaveable { mutableStateOf<String?>(null) }
+    var nearby by remember { mutableStateOf<NearbyFrom?>(null) }
     var modeLeg by remember { mutableStateOf<Leg?>(null) }
     var datePick by remember { mutableStateOf(false) }
 
@@ -148,6 +157,8 @@ fun EditorScreen(
                             "核对路线耗时" to { vm.measure() },
                             "刷新天气" to { vm.updateWeather() },
                             "打包清单" to { vm.openPacking() },
+                            "订单证件" to onOpenBookings,
+                            "没网也能用" to { vm.openOffline() },
                             "导出路书" to { vm.exportRoadbook() },
                             "生成海报" to { vm.exportPoster() },
                             "台账（记账 / AA）" to { onOpenExpense(false) },
@@ -183,6 +194,9 @@ fun EditorScreen(
                     onStep = { runStep(a, it) },
                     onAddStop = { addStopDayId = it },
                     onEditStop = { editStop = it },
+                    onOpenStop = { openStopId = it.id },
+                    onOpenMap = onOpenMap,
+                    onOpenBookings = onOpenBookings,
                     onPickMode = { modeLeg = it },
                 )
                 TripStage.During -> OnTripTab(
@@ -190,10 +204,24 @@ fun EditorScreen(
                     toGcj = container.toGcj,
                     rec = rec,
                     leftoverTrack = vm.leftoverTrack,
+                    bookings = bookings,
                     onToggleRecord = { toggleRecord() },
                     onReviewTrack = { vm.reviewRecording() },
                     onQuickExpense = { onOpenExpense(true) },
                     onOpenPacking = { vm.openPacking() },
+                    onOpenStop = { openStopId = it.id },
+                    onNearby = {
+                        val day = OnTrip.today(a.trip, a.days, LocalDate.now()) ?: a.days.minByOrNull { it.index }
+                        val today = day != null && day.index == OnTrip.today(a.trip, a.days, LocalDate.now())?.index
+                        // 还没出发时人在家里，查身边没有意义，从第一站查起
+                        val first = a.stops.filter { it.dayId == day?.id && it.coord != null }.minByOrNull { it.order }
+                        if (day != null) nearby = NearbyFrom(day.id, if (today) null else first)
+                    },
+                    onAsk = {
+                        vm.askWithLocation = OnTrip.today(a.trip, a.days, LocalDate.now()) != null && Locator.granted(context)
+                        vm.showRevise = true
+                    },
+                    onOpenBookings = onOpenBookings,
                 )
                 TripStage.After -> MemoriesTab(
                     mediaCount = mediaCount,
@@ -211,6 +239,24 @@ fun EditorScreen(
 
     if (vm.showPacking) PackingDialog(a.trip.id, container, vm, onDismiss = { vm.showPacking = false })
 
+    if (vm.showRevise) AskDialog(vm, onDismiss = { vm.showRevise = false })
+
+    if (vm.showOffline) OfflineDialog(vm, onDismiss = { vm.closeOffline() })
+
+    nearby?.let { from ->
+        val dayStops = a.stops.filter { it.dayId == from.dayId }.sortedBy { it.order }
+        NearbySheet(
+            dayStops, from.stop, container,
+            onAdd = { poi, near ->
+                val now = LocalTime.now().let { it.hour * 60 + it.minute }
+                val today = OnTrip.today(a.trip, a.days, LocalDate.now())?.id == from.dayId
+                vm.addNearby(poi, from.dayId, near, next = if (today) OnTrip.next(dayStops, now) else null, nowMinutes = now.takeIf { today })
+                nearby = null
+            },
+            onDismiss = { nearby = null },
+        )
+    }
+
     if (datePick) StartDateDialog(a.trip.startDate, onPick = { datePick = false; vm.setStartDate(it) }, onDismiss = { datePick = false })
 
     vm.pendingTrack?.let { TrackDialog(it, vm, container) }
@@ -225,6 +271,10 @@ fun EditorScreen(
             onDone = { msg -> if (msg.isNotBlank()) vm.say(msg) },
             onDismiss = { addStopDayId = null },
         )
+    }
+
+    openStopId?.let { id -> a.stops.firstOrNull { it.id == id } }?.let { s ->
+        PlaceSheet(s, a, container, onEdit = { openStopId = null; editStop = s }, onNearby = { openStopId = null; nearby = NearbyFrom(s.dayId, s) }, onDismiss = { openStopId = null })
     }
 
     editStop?.let { target ->
@@ -243,6 +293,9 @@ fun EditorScreen(
     }
 }
 
+/** 从哪天、哪一站打开「附近」；stop 为空 = 我的位置。 */
+private class NearbyFrom(val dayId: String, val stop: Stop?)
+
 @Composable
 private fun MoreMenu(entries: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
@@ -257,7 +310,7 @@ private fun MoreMenu(entries: List<Pair<String, () -> Unit>>) {
 }
 
 @Composable
-private fun StartDateDialog(current: String?, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
+internal fun StartDateDialog(current: String?, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
     val state = rememberDatePickerState(
         initialSelectedDateMillis = current?.let { s -> runCatching { LocalDate.parse(s).toEpochDay() * 86_400_000L }.getOrNull() },
     )

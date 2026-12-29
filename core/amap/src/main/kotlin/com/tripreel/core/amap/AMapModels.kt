@@ -18,6 +18,9 @@ data class AmapPoi(
     val avgPrice: Double?,
     /** 营业时间原文（extensions=all 的 business.open_time），无则 null。 */
     val openTime: String? = null,
+    /** 离搜索中心多少米（仅周边搜索返回）。 */
+    val distanceM: Int? = null,
+    val tel: String? = null,
 )
 
 data class RouteResult(

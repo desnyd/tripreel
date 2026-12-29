@@ -1,5 +1,6 @@
 package com.tripreel.core.data.db
 
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -37,12 +38,12 @@ class MigrationTest {
         buildList { while (rs.next()) add((1..rs.metaData.columnCount).map { rs.getObject(it) }) }
     }
 
-    private fun Connection.migrate() {
+    private fun Connection.migrate(by: Migration = TripDatabase.MIG_7_8) {
         val db = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SupportSQLiteDatabase::class.java)) { _, m, args ->
             check(m.name == "execSQL" && args.size == 1) { "测试适配器只支持 execSQL(String)" }
             exec(args[0] as String)
         } as SupportSQLiteDatabase
-        TripDatabase.MIG_7_8.migrate(db)
+        by.migrate(db)
     }
 
     private fun Connection.structure(): Map<String, Any> =
@@ -74,6 +75,12 @@ class MigrationTest {
     fun `v7 升 v8 后的结构与 Room 期望一致`() {
         val migrated = open(7).apply { migrate() }
         assertEquals(open(8).structure(), migrated.structure())
+    }
+
+    @Test
+    fun `v8 升 v9 后的结构与 Room 期望一致`() {
+        val migrated = open(8).apply { migrate(TripDatabase.MIG_8_9) }
+        assertEquals(open(9).structure(), migrated.structure())
     }
 
     @Test

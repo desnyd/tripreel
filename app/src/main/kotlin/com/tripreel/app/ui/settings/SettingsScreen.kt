@@ -42,6 +42,7 @@ import com.tripreel.app.di.AppContainer
 import com.tripreel.core.ai.LlmConfig
 import com.tripreel.core.ai.LlmKind
 import com.tripreel.core.ai.createProvider
+import com.tripreel.core.ai.listModels
 import kotlinx.coroutines.launch
 
 /**
@@ -154,7 +155,7 @@ private fun BackupCard(container: AppContainer) {
                             return@launch
                         }
                     status = if (r.error != null) r.error
-                    else "已恢复 ${r.imported} 个行程（照片引用仅原设备有效，换机请重新挂接）"
+                    else "已恢复 ${r.imported} 个行程（照片引用仅原设备有效，换机请重新挂接；订单截图不在备份里，需重新添加）"
                 }
             }
         }
@@ -373,6 +374,9 @@ private fun ProviderCard(container: AppContainer, kind: LlmKind) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var testing by remember { mutableStateOf(false) }
     var testMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var listing by remember { mutableStateOf(false) }
+    var listMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     Card(colors = CardDefaults.cardColors(containerColor = if (!key.isBlank()) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
             Text(kind.label(), style = MaterialTheme.typography.titleMedium)
@@ -385,17 +389,46 @@ private fun ProviderCard(container: AppContainer, kind: LlmKind) {
                 value = model, onValueChange = { model = it; saved = false },
                 label = { Text("文本模型") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 supportingText = { Text("默认 ${AppContainer.defaultModel(kind)}") },
+                trailingIcon = if (models.isEmpty()) null else {
+                    { ModelPicker(models) { model = it; saved = false } }
+                },
             )
+            androidx.compose.material3.TextButton(enabled = !listing, onClick = {
+                // 同「测试连接」：按当前填写的内容拉，不要求先保存
+                val useKey = key.trim().ifBlank { if (kind == LlmKind.OPENAI_COMPAT_CUSTOM) "not-needed" else "" }
+                if (useKey.isEmpty()) { listMsg = false to "✘ 先填 API Key"; return@TextButton }
+                listing = true; listMsg = null
+                scope.launch {
+                    try {
+                        models = listModels(LlmConfig(kind, useKey, model, baseUrl.trim()))
+                        listMsg = true to "✔ 拿到 ${models.size} 个模型，点输入框右侧 ▾ 选择"
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        models = emptyList()
+                        listMsg = false to "✘ ${e.message?.take(180)}"
+                    } finally {
+                        listing = false
+                    }
+                }
+            }) { Text(if (listing) "获取中…" else "获取可用模型") }
+            listMsg?.let { (ok, msg) ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+            }
             if (kind == LlmKind.OPENAI_COMPAT_CUSTOM) {
                 OutlinedTextField(
                     value = baseUrl, onValueChange = { baseUrl = it; saved = false },
-                    label = { Text("Base URL（如 https://dashscope.aliyuncs.com/compatible-mode/v1）") },
+                    label = { Text("Base URL") },
+                    supportingText = { Text("如 https://dashscope.aliyuncs.com/compatible-mode/v1") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
             }
             OutlinedTextField(
                 value = vision, onValueChange = { vision = it; saved = false },
                 label = { Text("视觉模型（可选，照片配文/截图抄作业用）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = if (models.isEmpty()) null else {
+                    { ModelPicker(models) { vision = it; saved = false } }
+                },
             )
             androidx.compose.material3.Button(onClick = {
                 container.setApiKey(kind, key.trim())
@@ -442,6 +475,19 @@ private fun ProviderCard(container: AppContainer, kind: LlmKind) {
     }
 }
 
+@Composable
+private fun ModelPicker(models: List<String>, onPick: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        androidx.compose.material3.TextButton(onClick = { expanded = true }) { Text("▾") }
+        DropdownMenu(expanded, { expanded = false }) {
+            models.forEach { m ->
+                DropdownMenuItem(text = { Text(m) }, onClick = { onPick(m); expanded = false })
+            }
+        }
+    }
+}
+
 private fun LlmKind.label(): String = when (this) {
     LlmKind.DEEPSEEK -> "DeepSeek"
     LlmKind.OPENAI -> "OpenAI"
@@ -454,5 +500,6 @@ private fun AiFeature.label(): String = when (this) {
     AiFeature.COPY -> "抄作业提取"
     AiFeature.PACKING -> "打包清单"
     AiFeature.CAPTION -> "照片配文"
-    AiFeature.RECEIPT -> "小票识别"
+    AiFeature.RECEIPT -> "小票与订单识别"
+    AiFeature.GUIDE -> "景点介绍与攻略"
 }

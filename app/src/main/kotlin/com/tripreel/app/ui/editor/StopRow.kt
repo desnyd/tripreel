@@ -34,7 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tripreel.app.ui.theme.TripReel
+import com.tripreel.core.domain.checkup.ChinaHolidays
 import com.tripreel.core.domain.checkup.RoadbookNumbers.clock
+import com.tripreel.core.model.TransportKind
 import com.tripreel.core.domain.checkup.RoadbookNumbers.kmDuration
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.RouteSource
@@ -53,11 +56,16 @@ internal fun StopRow(
     onDelete: () -> Unit = {},
     onPickMode: () -> Unit = {},
     onEdit: () -> Unit = {},
+    onOpen: () -> Unit = {},
+    incoming: Leg? = null,
+    incomingFrom: Stop? = null,
+    onPickIncoming: () -> Unit = {},
+    date: String? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
-    // 整张卡可点 = 编辑；次要操作收进 ⋮（原来是 4 个 28dp 的字符按钮：触控目标太小，✕ 紧挨 ↓ 极易误删）
+    // 整张卡可点 = 看介绍和攻略；编辑和其他次要操作收进 ⋮（原来是 4 个 28dp 的字符按钮：触控目标太小，✕ 紧挨 ↓ 极易误删）
     Card(
-        Modifier.fillMaxWidth().clickable(onClick = onEdit),
+        Modifier.fillMaxWidth().clickable(onClick = onOpen),
         colors = if (dragging) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant) else CardDefaults.cardColors(),
     ) {
         Column(Modifier.padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 8.dp)) {
@@ -76,9 +84,9 @@ internal fun StopRow(
                         Text(s.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                     }
                     if (s.suspect) {
-                        Text("📍高德找到的是「${s.matchedName}」，可能不对 · 点开确认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        Text("📍高德找到的是「${s.matchedName}」，可能不对 · 点这里确认", modifier = Modifier.clickable(onClick = onEdit).heightIn(min = 40.dp).padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     } else if (s.coord == null && s.type == StayType.Attraction) {
-                        Text("📍地图上还没定位 · 点开搜索", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        Text("📍地图上还没定位 · 点这里搜索", modifier = Modifier.clickable(onClick = onEdit).heightIn(min = 40.dp).padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
                 }
                 Box {
@@ -102,29 +110,40 @@ internal fun StopRow(
                 }
             }
             Column(Modifier.padding(start = 46.dp, end = 12.dp)) {
+                if (incoming != null && incomingFrom != null) {
+                    val from = if (incomingFrom.type == StayType.Hotel) "昨晚住宿（${incomingFrom.name.removePrefix("住：")}）" else "前一天「${incomingFrom.name}」"
+                    LegLine(incoming, "从${from}出发：", date, onPickIncoming)
+                }
                 s.intro?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 s.notes?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                val g = leg?.planned
-                val dist = g?.distanceKm
-                val dur = g?.durationMin
-                if (leg != null) {
-                    // 点开选交通方式（Q10：载具优先取段标注）；明示可点，并给足 40dp 触控高度
-                    Text(
-                        when {
-                            dist != null && dur != null && g.source == RouteSource.Planned -> "→ ${leg.mode.label} ${kmDuration(dist, dur)}（已核对）· 换方式"
-                            dist != null && dur != null -> "→ ${leg.mode.label} 约${kmDuration(dist, dur)}（估算）· 换方式"
-                            else -> "→ ${leg.mode.label} ${leg.note ?: "还没核对路线"} · 换方式"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (g?.source == RouteSource.Planned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { onPickMode() }.heightIn(min = 40.dp).padding(top = 8.dp),
-                    )
-                }
+                leg?.let { LegLine(it, "→ ", date, onPickMode) }
             }
         }
     }
 }
 
+
+/** 一段路：点开选交通方式（Q10：载具优先取段标注）；明示可点，并给足 40dp 触控高度。 */
+@Composable
+private fun LegLine(leg: Leg, prefix: String, date: String?, onPick: () -> Unit) {
+    val g = leg.planned
+    val dist = g?.distanceKm
+    val dur = g?.durationMin
+    Text(
+        prefix + when {
+            dist != null && dur != null && g.source == RouteSource.Planned -> "${leg.mode.label} ${kmDuration(dist, dur)}（已核对）· 换方式"
+            dist != null && dur != null -> "${leg.mode.label} 约${kmDuration(dist, dur)}（估算）· 换方式"
+            else -> "${leg.mode.label} ${leg.note ?: "还没核对路线"} · 换方式"
+        },
+        style = MaterialTheme.typography.labelMedium,
+        color = if (g?.source == RouteSource.Planned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.clickable(onClick = onPick).heightIn(min = 40.dp).padding(top = 8.dp),
+    )
+    val factor = ChinaHolidays.trafficFactor(date)
+    if (factor > 1.0 && dur != null && leg.mode.kind == TransportKind.Road) {
+        Text("⚠️ 节假日易堵，建议预留约${Math.round(dur * factor)}分钟", style = MaterialTheme.typography.labelSmall, color = TripReel.warn)
+    }
+}
 
 /** 一次看全所有交通方式再选，不用一下一下点着轮换。 */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

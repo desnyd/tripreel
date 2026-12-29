@@ -352,6 +352,9 @@ class OpenAiCompatProvider(
             )
         }
 
+        // DeepSeek 等在 response_format=json_object 时要求提示词里出现「json」字样，否则 400
+        val sys = if (system.contains("json", true) || user.contains("json", true)) system else "$system\n以 JSON 格式输出。"
+
         val body = JsonObject(
             mapOf(
                 "model" to JsonPrimitive(useModel),
@@ -360,7 +363,7 @@ class OpenAiCompatProvider(
                 "stream" to JsonPrimitive(true),
                 "messages" to JsonArray(
                     listOf(
-                        JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(system))),
+                        JsonObject(mapOf("role" to JsonPrimitive("system"), "content" to JsonPrimitive(sys))),
                         JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to contentJson)),
                     ),
                 ),

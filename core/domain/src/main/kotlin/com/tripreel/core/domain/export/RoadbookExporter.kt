@@ -1,5 +1,7 @@
 package com.tripreel.core.domain.export
 
+import com.tripreel.core.domain.checkup.ChinaHolidays
+import com.tripreel.core.model.TransportKind
 import com.tripreel.core.domain.checkup.RoadbookNumbers.clock
 import com.tripreel.core.domain.checkup.RoadbookNumbers.kmDuration
 import com.tripreel.core.domain.weather.ClothingAdvice
@@ -32,7 +34,11 @@ object RoadbookExporter {
         altitudeM: Double? = null,
     ): String {
         val stopsByDay = stops.groupBy { it.dayId }
-        val legByFrom = legs.associateBy { it.fromStopId }
+        // 跨天段（昨晚住宿 → 今天首站）写在次日那一站前面
+        val dayOfStop = stops.associate { it.id to it.dayId }
+        val (sameDay, crossDay) = legs.partition { dayOfStop[it.fromStopId] == dayOfStop[it.toStopId] }
+        val legByFrom = sameDay.associateBy { it.fromStopId }
+        val legIn = crossDay.associateBy { it.toStopId }
         val provDates = collectProvenanceDays(days, stops, legs)
         val sb = StringBuilder()
         sb.append("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
@@ -86,6 +92,7 @@ object RoadbookExporter {
             }
             val dayStops = stopsByDay[d.id].orEmpty().sortedBy { it.order }
             for (s in dayStops) {
+                legIn[s.id]?.let { leg -> appendLeg(sb, leg, gcj, d.date) }
                 sb.append("<div class=\"stop\">")
                 val t0 = s.startMinutes
                 if (t0 != null) {
@@ -115,7 +122,7 @@ object RoadbookExporter {
                 s.intro?.let { if (it.isNotBlank()) sb.append("<div class=\"meta\">").append(escape(it)).append("</div>") }
                 s.notes?.let { if (it.isNotBlank()) sb.append("<div class=\"meta\">").append(escape(it)).append("</div>") }
                 sb.append("</div>")
-                legByFrom[s.id]?.let { leg -> appendLeg(sb, leg, gcj) }
+                legByFrom[s.id]?.let { leg -> appendLeg(sb, leg, gcj, d.date) }
             }
         }
 
@@ -151,7 +158,7 @@ object RoadbookExporter {
         sb.append("</div>")
     }
 
-    private fun appendLeg(sb: StringBuilder, leg: Leg, gcj: (LatLng) -> LatLng) {
+    private fun appendLeg(sb: StringBuilder, leg: Leg, gcj: (LatLng) -> LatLng, date: String?) {
         val g = leg.planned
         val dist = g?.distanceKm
         val dur = g?.durationMin
@@ -164,6 +171,8 @@ object RoadbookExporter {
         }
         // 给人看的是「自驾」而不是枚举名 Car
         sb.append("<div class=\"leg\">→ ").append(escape(leg.mode.label)).append(" ").append(label)
+        val factor = ChinaHolidays.trafficFactor(date)
+        if (factor > 1.0 && dur != null && leg.mode.kind == TransportKind.Road) sb.append("（节假日易堵，预留约").append(Math.round(dur * factor)).append("分钟）")
         val pts = g?.points
         if (pts != null && pts.isNotEmpty()) {
             sb.append(" <a href=\"").append(escape(AmapLink.route(gcj(pts.last()), null, leg.mode, from = gcj(pts.first())))).append("\">导航</a>")

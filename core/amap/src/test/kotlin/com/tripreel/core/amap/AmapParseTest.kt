@@ -62,6 +62,23 @@ class AmapParseTest {
     }
 
     @Test
+    fun `nearby response carries distance and first phone`() {
+        val body = """
+        {"status":"1","pois":[
+          {"id":"B1","name":"老街面馆","location":"100.23,26.91","type":"餐饮服务;中餐厅","distance":"180","tel":"0888-123;0888-456",
+           "biz_ext":{"rating":"4.6","cost":"32.00"}},
+          {"id":"B2","name":"公共厕所","location":"100.24,26.91","distance":"260","tel":[],"biz_ext":{"rating":[],"cost":[]}}
+        ]}
+        """.trimIndent()
+        val (a, b) = parsePlaceResponse(json, body)
+        assertEquals(180, a.distanceM)
+        assertEquals("0888-123", a.tel)
+        assertEquals(4.6, a.rating)
+        assertEquals(null, b.tel)
+        assertEquals(null, b.rating)
+    }
+
+    @Test
     fun `driving response aggregates distance duration and polyline`() {
         val body = """
         {"status":"1","route":{"paths":[

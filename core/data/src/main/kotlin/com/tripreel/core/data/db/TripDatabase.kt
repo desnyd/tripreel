@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.tripreel.core.data.dao.AmapCacheDao
+import com.tripreel.core.data.dao.BookingDao
 import com.tripreel.core.data.dao.CityPinDao
 import com.tripreel.core.data.dao.ExpenseDao
 import com.tripreel.core.data.dao.MediaDao
@@ -14,6 +15,7 @@ import com.tripreel.core.data.dao.PackingDao
 import com.tripreel.core.data.dao.PaymentDao
 import com.tripreel.core.data.dao.TripDao
 import com.tripreel.core.data.entity.AmapCacheEntity
+import com.tripreel.core.data.entity.BookingEntity
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.DayEntity
 import com.tripreel.core.data.entity.ExpenseEntity
@@ -38,8 +40,9 @@ import com.tripreel.core.data.entity.TripSettingsEntity
         PaymentEntity::class,
         AmapCacheEntity::class,
         TripSettingsEntity::class,
+        BookingEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class TripDatabase : RoomDatabase() {
@@ -50,6 +53,7 @@ abstract class TripDatabase : RoomDatabase() {
     abstract fun expenseDao(): ExpenseDao
     abstract fun paymentDao(): PaymentDao
     abstract fun amapCacheDao(): AmapCacheDao
+    abstract fun bookingDao(): BookingDao
 
     companion object {
         @Volatile
@@ -201,10 +205,24 @@ abstract class TripDatabase : RoomDatabase() {
             }
         }
 
+        /** v8→v9 只加 bookings 表（订单证件）。 */
+        internal val MIG_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `bookings` (" +
+                        "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `kind` TEXT NOT NULL, `title` TEXT NOT NULL, " +
+                        "`date` TEXT NOT NULL, `endDate` TEXT NOT NULL, `startMinutes` INTEGER, `code` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, `images` TEXT NOT NULL, PRIMARY KEY(`id`), " +
+                        "FOREIGN KEY(`tripId`) REFERENCES `trips`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookings_tripId` ON `bookings` (`tripId`)")
+            }
+        }
+
         fun get(context: Context): TripDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, TripDatabase::class.java, "tripreel.db")
-                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6, MIG_6_7, MIG_7_8)
+                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6, MIG_6_7, MIG_7_8, MIG_8_9)
                     // 不设 destructive 兜底：漏写迁移宁可启动报错，也不能静默清空用户的行程
                     .build()
                     .also { instance = it }

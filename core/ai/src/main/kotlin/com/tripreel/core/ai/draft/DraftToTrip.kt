@@ -108,7 +108,10 @@ suspend fun convertDraft(
     draft: ItineraryDraft,
     tripId: String,
     resolver: PoiResolver,
+    selfDriving: Boolean = false,
 ): ConversionResult {
+    @Suppress("NAME_SHADOWING")
+    val draft = if (selfDriving) draft.driveOnly() else draft
     val unresolved = mutableListOf<UnresolvedStop>()
     val days = draft.days.map { dd ->
         val stops = mutableListOf<SkeletonStop>()
@@ -206,6 +209,23 @@ suspend fun convertDraft(
         tips = buildTips(draft),
     )
     return ConversionResult(skeleton, unresolved)
+}
+
+/** 自驾行程：模型仍写成高铁/火车/大巴的段改为自驾，其里程时长是按公共交通估的，一并丢弃。 */
+private fun ItineraryDraft.driveOnly(): ItineraryDraft {
+    val transit = setOf(TransportMode.HighspeedRail, TransportMode.Train, TransportMode.Bus, TransportMode.Subway)
+    fun DraftTravel.drive() =
+        if (mapTravelMode(mode) in transit) copy(mode = "car", distanceKm = null, minutes = null, depart = "", arrive = "") else this
+    return copy(
+        days = days.map { d ->
+            d.copy(
+                arriveFromPrev = d.arriveFromPrev?.drive(),
+                attractions = d.attractions.map { a -> a.copy(travelToNext = a.travelToNext?.drive()) },
+            )
+        },
+        originTravel = originTravel?.let { OriginTravel(it.toFirst?.drive(), it.fromLast?.drive()) },
+        tips = tips.filterNot { "高铁" in it || "动车" in it || "12306" in it },
+    )
 }
 
 /**

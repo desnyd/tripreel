@@ -9,15 +9,23 @@ import androidx.lifecycle.viewModelScope
 import com.tripreel.app.analytics.FunnelEvent
 import com.tripreel.app.di.AiFeature
 import com.tripreel.app.di.AppContainer
+import com.tripreel.app.location.Locator
 import com.tripreel.app.tracker.TrackRecorder
 import com.tripreel.app.ui.checkup.CheckupScore
+import com.tripreel.app.ui.nearby.stayTypeOf
+import com.tripreel.app.ui.place.wantsGuide
 import com.tripreel.app.ui.poster.RoadbookPoster
 import com.tripreel.core.ai.generatePacking
+import com.tripreel.core.amap.AmapPoi
+import com.tripreel.core.data.pipeline.AskContext
+import com.tripreel.core.data.pipeline.ReviseService
+import com.tripreel.core.data.pipeline.Revision
 import com.tripreel.core.data.pipeline.WeatherService
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.domain.checkup.AltitudeTable
 import com.tripreel.core.domain.export.RoadbookExporter
 import com.tripreel.core.domain.leg.LegSync
+import com.tripreel.core.model.StayType
 import com.tripreel.core.domain.leg.StopLayout
 import com.tripreel.core.domain.packing.PackingTemplate
 import com.tripreel.core.model.Day
@@ -31,17 +39,21 @@ import com.tripreel.core.track.GpxParser
 import com.tripreel.core.track.Track
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -64,6 +76,7 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
     private val whileShown = SharingStarted.WhileSubscribed(5_000)
     val agg = repo.watchAggregate(tripId).stateIn(viewModelScope, whileShown, null)
     val packingCount = repo.watchPacking(tripId).map { it.size }.stateIn(viewModelScope, whileShown, 0)
+    val bookings = repo.watchBookings(tripId).stateIn(viewModelScope, whileShown, emptyList())
     val mediaCount = repo.watchMedia(tripId).map { it.size }.stateIn(viewModelScope, whileShown, 0)
 
     var message by mutableStateOf<Message?>(null)
@@ -98,10 +111,21 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
             leftoverTrack = withContext(Dispatchers.IO) { TrackRecorder.load(container.appCtx, tripId) } != null
             val a = repo.loadAggregate(tripId) ?: return@act
             if (container.weatherAvailable() && a.trip.startDate != null && a.days.any { it.weather == null }) refreshWeather()
+            syncLegs()
         }
     }
 
     // ---------- 站点与路段 ----------
+
+    /** 旧版本存的行程缺「住宿 → 次日首站」这些段，打开时补上。录过轨迹的行程不动，免得丢轨迹。 */
+    private suspend fun syncLegs() = exclusive {
+        val cur = repo.loadAggregate(tripId) ?: return@exclusive
+        if (cur.legs.any { it.actual != null }) return@exclusive
+        val legs = LegSync.resync(cur.days, cur.stops, cur.legs)
+        if (legs.map { it.fromStopId to it.toStopId }.toSet() == cur.legs.map { it.fromStopId to it.toStopId }.toSet()) return@exclusive
+        repo.editStops(tripId, emptyList(), emptyList(), legs)
+        measureQuietly(legs.count { it.planned == null })
+    }
 
     private suspend fun <T> exclusive(block: suspend () -> T): T = editLock.withLock {
         measureJob?.cancelAndJoin()
@@ -182,8 +206,8 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
             val now = cur.stops.firstOrNull { it.id == edited.id } ?: return@edit null
             val moved = toDayId != now.dayId
             if (moved) movedTo = cur.days.firstOrNull { it.id == toDayId }?.index
-            val order = if (moved) (cur.stops.filter { it.dayId == toDayId }.maxOfOrNull { it.order } ?: 0) + 1 else now.order
-            Edit(upserts = listOf(edited.copy(dayId = toDayId, order = order)))
+            val stop = edited.copy(dayId = toDayId, order = now.order)
+            Edit(upserts = if (moved) LegSync.appendToDay(cur.stops.filter { it.dayId == toDayId }, stop) else listOf(stop))
         }
         say(movedTo?.let { "已移到 Day $it，路段已重建" } ?: done)
     }
@@ -191,10 +215,35 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
     /** 加到某天末尾；没填到达时间就接着上一站往后推。 */
     suspend fun addStop(dayId: String, make: (order: Int, autoStart: Int) -> Stop) {
         edit { cur ->
-            val last = cur.stops.filter { it.dayId == dayId }.maxByOrNull { it.order }
+            val ds = cur.stops.filter { it.dayId == dayId }
+            val last = ds.filterNot { it.type == StayType.Hotel || LegSync.isArrival(it) }.maxByOrNull { it.order }
             val auto = last?.let { it.endMinutes ?: ((it.startMinutes ?: (9 * 60)) + 90) } ?: (9 * 60)
-            Edit(upserts = listOf(make((last?.order ?: 0) + 1, auto)))
+            Edit(upserts = LegSync.appendToDay(ds, make(0, auto)))
         }
+    }
+
+    /**
+     * 把附近搜到的地方加进那天的行程。[near] 非空 = 排在它后面；
+     * 空 = 在我的位置附近找到的，排在 [next]（下一站）前面，时间从现在算起。
+     */
+    fun addNearby(poi: AmapPoi, dayId: String, near: Stop?, next: Stop?, nowMinutes: Int?) = act("添加失败") {
+        var after: String? = null
+        edit { cur ->
+            val ds = cur.stops.filter { it.dayId == dayId }.sortedBy { it.order }
+            val anchor = ds.indexOfFirst { it.id == (near ?: next)?.id }
+            val closing = ds.indexOfLast { !(it.type == StayType.Hotel || LegSync.isArrival(it)) } + 1
+            val at = if (anchor < 0) closing else if (near != null) anchor + 1 else anchor
+            val prev = ds.getOrNull(at - 1)
+            after = prev?.name
+            val stop = Stop(
+                id = newId("$tripId-s"), dayId = dayId, order = 0, name = poi.name, type = stayTypeOf(poi.type),
+                coord = poi.location, amapPoiId = poi.id, verified = true, openTime = poi.openTime, matchedName = poi.name,
+                startMinutes = if (near == null && nowMinutes != null) nowMinutes else prev?.let { it.endMinutes ?: it.startMinutes?.plus(60) }?.takeIf { it < 24 * 60 },
+            )
+            val old = ds.associateBy { it.id }
+            Edit(upserts = (ds.take(at) + stop + ds.drop(at)).mapIndexed { i, s -> s.copy(order = i + 1) }.filter { it != old[it.id] })
+        }
+        say("已加入「${poi.name}」" + (after?.let { "，排在「$it」后面" } ?: ""))
     }
 
     /** 换交通方式：旧的规划路线作废重算；实拍轨迹是真实走过的路，保留。 */
@@ -230,6 +279,148 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
         }
     }
 
+    // ---------- 对话改行程 ----------
+
+    var showRevise by mutableStateOf(false)
+    var chat by mutableStateOf<List<String>>(emptyList())
+        private set
+    var proposal by mutableStateOf<Revision?>(null)
+        private set
+    var revising by mutableStateOf(false)
+        private set
+
+    /** 提问时参考当前位置：途中页打开且已授权时默认开，用户随时可关。 */
+    var askWithLocation by mutableStateOf(false)
+
+    fun revise(text: String) {
+        if (revising) return
+        val llm = container.provider(AiFeature.DRAFT)
+        if (llm == null) { chat = chat + "助手：还没配 AI，先到设置里填 API Key"; return }
+        val history = chat
+        chat = chat + "我：$text"
+        proposal = null
+        revising = true
+        viewModelScope.launch {
+            try {
+                val cur = repo.loadAggregate(tripId) ?: return@launch
+                val here = if (askWithLocation) Locator.current(container.appCtx) else null
+                if (askWithLocation && here == null) chat = chat + "（没定到位，这次按行程回答）"
+                val r = ReviseService(llm, container.amap).propose(cur, history, text, AskContext(LocalDateTime.now(), here))
+                chat = chat + "助手：${r.reply.ifBlank { if (r.summary.isEmpty()) "这个我没查到，换个说法再问问" else "建议这样改" }}"
+                proposal = r.takeIf { it.summary.isNotEmpty() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chat = chat + "助手：出错了，${e.message?.take(100) ?: "再试一次"}"
+            } finally {
+                revising = false
+            }
+        }
+    }
+
+    fun applyRevision() {
+        val r = proposal ?: return
+        proposal = null
+        showRevise = false // 关掉对话框，改动直接在行程上看到
+        busy("正在应用修改…")
+        act("修改失败") {
+            edit { cur -> r.apply(cur).let { Edit(it.upserts, it.deleteIds) } }
+            chat = chat + "（已应用：${r.summary.joinToString("；")}）"
+            say("已改好：${r.summary.joinToString("；").take(60)}")
+        }
+    }
+
+    // ---------- 离线准备 ----------
+
+    var showOffline by mutableStateOf(false)
+        private set
+    var offline by mutableStateOf<OfflineStatus?>(null)
+        private set
+    var offlineRunning by mutableStateOf(false)
+        private set
+    var offlineNote by mutableStateOf<String?>(null)
+        private set
+
+    fun openOffline() {
+        showOffline = true
+        if (!offlineRunning) offlineNote = null
+        act("读取失败") { refreshOffline() }
+    }
+
+    fun closeOffline() { showOffline = false }
+
+    private suspend fun refreshOffline() {
+        val a = repo.loadAggregate(tripId) ?: return
+        val spots = a.stops.filter { it.wantsGuide }
+        offline = OfflineStatus(
+            guides = spots.count { container.savedGuide(it, a.cityOf(it)) != null }, guidesTotal = spots.size,
+            routes = a.legs.count { it.planned != null || it.actual != null }, routesTotal = a.legs.size,
+            weatherDays = a.days.count { it.weather != null }, days = a.days.size,
+        )
+    }
+
+    /** 路线和天气写在行程里、攻略写在本机，都存好就能断网看。关掉弹窗也继续。 */
+    fun prepareOffline() {
+        if (offlineRunning) return
+        offlineRunning = true
+        offlineNote = null
+        viewModelScope.launch {
+            val problems = linkedSetOf<String>()
+            try {
+                val a = repo.loadAggregate(tripId) ?: return@launch
+                if (!container.amapConfigured()) {
+                    if (a.legs.any { it.planned == null }) problems += "没配高德 Key，路线没法核对"
+                } else {
+                    exclusive { measureQuietly(a.legs.count { it.planned == null }) }
+                    measureJob?.join()
+                    refreshOffline()
+                }
+                if (a.trip.startDate == null) problems += "没设出发日期，查不了天气"
+                else if (container.weatherAvailable() && refreshWeather() == null) problems += "天气没更新成功"
+                saveGuides(a)?.let { problems += it }
+                refreshOffline()
+                if (offline?.let { it.routes < it.routesTotal } == true && container.amapConfigured()) problems += "有的路段没算出来，可能地点还没定位"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problems += "没存完：${e.message?.take(80) ?: "未知错误"}"
+            } finally {
+                offlineRunning = false
+                offlineNote = problems.joinToString("；").ifEmpty { null }
+            }
+            if (!showOffline) say(if (problems.isEmpty()) "行程已存好，没网也能看" else "离线内容没存全，点「没网也能用」查看")
+        }
+    }
+
+    /** 同时生成 3 篇；连着失败 3 次就停，不拿剩下的地点去撞同一个错。返回问题说明，null = 都好了。 */
+    private suspend fun saveGuides(a: TripAggregate): String? {
+        val todo = a.stops.filter { it.wantsGuide && container.savedGuide(it, a.cityOf(it)) == null }
+        if (todo.isEmpty()) return null
+        if (container.provider(AiFeature.GUIDE) == null) return "没配 AI，攻略生成不了"
+        val gate = Semaphore(3)
+        var failed = 0
+        var reason = ""
+        coroutineScope {
+            todo.forEach { s ->
+                launch {
+                    gate.withPermit {
+                        if (failed >= 3) return@withPermit
+                        try {
+                            container.spotGuide(s, a.cityOf(s), refresh = false)
+                            refreshOffline()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failed++
+                            reason = e.message?.take(60) ?: "网络异常"
+                        }
+                    }
+                }
+            }
+        }
+        return if (failed == 0) null else "有攻略没生成成功（$reason），可以再点一次"
+    }
+
     // ---------- 天与日期 ----------
 
     fun addDay() = act("加一天失败") {
@@ -243,19 +434,35 @@ class EditorViewModel(private val tripId: String, private val container: AppCont
         }
     }
 
-    fun deleteEmptyDay(day: Day) = act("删除失败") {
+    /** 删掉整一天（连同当天地点），后面的天和日期往前接。 */
+    fun deleteDay(day: Day) = act("删除失败") {
         exclusive {
             val cur = repo.loadAggregate(tripId) ?: return@exclusive
-            if (cur.stops.any { it.dayId == day.id }) return@exclusive
-            // 后面的天整体往前挪一天，日期也要跟着挪，否则中间会空出一天
+            if (cur.days.size <= 1) return@exclusive
             val start = cur.trip.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             val days = cur.days.filter { it.id != day.id }.sortedBy { it.index }.mapIndexed { i, d ->
                 val date = start?.plusDays(i.toLong())?.toString() ?: d.date
                 d.copy(index = i + 1, date = date, weather = d.weather.takeIf { date == d.date })
             }
-            repo.saveAggregate(cur.copy(trip = cur.trip.copy(days = days.size), days = days))
-            say("已删除空的 Day ${day.index}")
+            val stops = cur.stops.filter { it.dayId != day.id }
+            val legs = LegSync.resync(days, stops, cur.legs)
+            repo.saveAggregate(cur.copy(trip = cur.trip.copy(days = days.size), days = days, stops = stops, legs = legs))
+            measureQuietly(legs.count { it.planned == null })
+            say("已删除 Day ${day.index}，后面的行程已往前接上")
         }
+    }
+
+    /** 最后一天补一站「抵达终点」，把回程时间算进行程。 */
+    fun addArrival() = act("添加失败") {
+        val trip = repo.loadAggregate(tripId)?.trip ?: return@act
+        val city = trip.destination?.takeIf { it.isNotBlank() } ?: return@act
+        val coord = if (container.amapConfigured()) softly { container.amap.geocodeCity(city) }?.location else null
+        edit { cur ->
+            val last = cur.days.maxByOrNull { it.index } ?: return@edit null
+            val order = (cur.stops.filter { it.dayId == last.id }.maxOfOrNull { it.order } ?: 0) + 1
+            Edit(upserts = listOf(LegSync.arrivalStop(newId("$tripId-s"), last.id, order, city, coord)))
+        }
+        say("已把到「$city」的路程加进最后一天" + if (coord == null) "（没定位到终点，点它搜索地点后才能算时间）" else "")
     }
 
     fun setStartDate(start: LocalDate) = act("设置日期失败") {

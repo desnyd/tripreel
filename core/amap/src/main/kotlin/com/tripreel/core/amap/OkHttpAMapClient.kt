@@ -60,6 +60,21 @@ class OkHttpAMapClient(
         return parsePlaceResponse(json, root)
     }
 
+    override suspend fun searchNearby(center: LatLng, keywords: String?, types: String?, radiusM: Int, limit: Int): List<AmapPoi> {
+        val gcj = CoordTransform.wgs84ToGcj02(center)
+        val params = buildMap {
+            put("location", "${fmt6(gcj.lng)},${fmt6(gcj.lat)}") // 高德要求小数不超过 6 位
+            put("radius", radiusM.toString())
+            put("sortrule", "distance")
+            put("offset", limit.toString())
+            put("page", "1")
+            put("extensions", "all")
+            if (!keywords.isNullOrBlank()) put("keywords", keywords)
+            if (!types.isNullOrBlank()) put("types", types)
+        }
+        return parsePlaceResponse(json, get("/v3/place/around", params, cached = false))
+    }
+
     /** POI 搜索优先、地理编码兜底（旧项目 geocoder.py 实战顺序）。 */
     override suspend fun resolvePoint(name: String, city: String?): LatLng? {
         searchPlace(name, city, limit = 1).firstOrNull()?.let { return it.location }
@@ -165,9 +180,9 @@ class OkHttpAMapClient(
         return "${gcj.lng},${gcj.lat}"
     }
 
-    private suspend fun get(path: String, params: Map<String, String>): String {
+    private suspend fun get(path: String, params: Map<String, String>, cached: Boolean = true): String {
         // P0-2：幂等 GET 先查缓存（业务错误体不入缓存，命中侧再防一手）
-        val c = cache
+        val c = cache.takeIf { cached }
         val ck = c?.let { AmapCachePolicy.keyFor(path, params) }
         if (c != null && ck != null) {
             c.get(ck, AmapCachePolicy.maxAgeMs(path))?.let { hit ->
@@ -251,6 +266,11 @@ class OkHttpAMapClient(
 interface AMapClient {
     suspend fun searchPlace(keywords: String, city: String? = null, types: String? = null, limit: Int = 10): List<AmapPoi>
     suspend fun resolvePoint(name: String, city: String? = null): LatLng?
+
+    /** 周边搜索，由近到远；只实时查，不缓存。types 用高德分类码，多个以 | 分隔。 */
+    suspend fun searchNearby(center: LatLng, keywords: String? = null, types: String? = null, radiusM: Int = 3000, limit: Int = 20): List<AmapPoi> =
+        throw AMapException("0", "NEARBY_UNSUPPORTED", "0")
+
     suspend fun routeDriving(origin: LatLng, destination: LatLng, strategy: String = "10"): RouteResult
     suspend fun routeWalking(origin: LatLng, destination: LatLng): RouteResult
     suspend fun forecast(city: String): List<WeatherDaily>
@@ -346,6 +366,8 @@ internal class PlacePoiDto {
     @SerialName("cityname") @Serializable(with = LenientStringOrNull::class) val cityname: String? = null
     @SerialName("adname") @Serializable(with = LenientStringOrNull::class) val adname: String? = null
     @SerialName("address") @Serializable(with = LenientStringOrNull::class) val address: String? = null
+    @SerialName("distance") @Serializable(with = LenientStringOrNull::class) val distance: String? = null
+    @SerialName("tel") @Serializable(with = LenientStringOrNull::class) val tel: String? = null
     @SerialName("biz_ext") val bizExt: BizExtDto? = null
     // business 本身可能是 []（高德脏字段），用 JsonElement 手工取 open_time，避免对象解码炸
     @SerialName("business") val business: kotlinx.serialization.json.JsonElement? = null
@@ -486,6 +508,8 @@ internal fun parsePlaceResponse(json: Json, body: String): List<AmapPoi> {
                 ?.get("open_time")
                 ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
                 ?.takeIf { it.isNotBlank() },
+            distanceM = dto.distance?.toDoubleOrNull()?.toInt(),
+            tel = dto.tel?.substringBefore(';')?.takeIf { it.isNotBlank() },
         )
     }
 }

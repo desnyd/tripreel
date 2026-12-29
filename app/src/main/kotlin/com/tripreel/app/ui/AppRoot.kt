@@ -18,6 +18,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.tripreel.app.analytics.FunnelEvent
 import com.tripreel.app.data.SampleTrip
 import com.tripreel.app.di.AppContainer
+import com.tripreel.app.ui.booking.BookingScreen
 import com.tripreel.app.ui.copy.CopyPasteScreen
 import com.tripreel.app.ui.editor.EditorScreen
 import com.tripreel.app.ui.editor.EditorViewModel
@@ -144,9 +145,11 @@ fun AppRoot(
                 onOpenMap = { push(Dest.Map(cur.tripId)) },
                 onOpenMedia = { push(Dest.Media(cur.tripId)) },
                 onOpenFilm = { push(Dest.Film(cur.tripId)) },
+                onOpenBookings = { push(Dest.Bookings(cur.tripId)) },
                 onOpenExpense = { quickAdd -> push(Dest.Expense(cur.tripId, quickAdd)) },
             )
         }
+        is Dest.Bookings -> BookingScreen(tripId = cur.tripId, container = container, back = { pop() })
         is Dest.Map -> MapScreen(tripId = cur.tripId, container = container, back = { pop() })
         is Dest.Media -> MediaAssignScreen(
             tripId = cur.tripId, container = container, onBack = { pop() },

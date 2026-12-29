@@ -76,6 +76,7 @@ object BriefRules {
     fun blocker(b: TripBrief): String? = when {
         b.destination.isBlank() && b.via.isEmpty() -> "还没有目的地"
         b.days < 1 -> "还没有天数"
+        b.travelers < 1 -> "还没有人数"
         visitPlan(b).isEmpty() -> "起点、终点都设为「不安排景点」且没有途经城市，没有可规划的地方"
         else -> null
     }
@@ -106,7 +107,7 @@ object BriefRules {
             PaceMode.Normal -> "正常"
             PaceMode.Blitz -> "特种兵"
         }
-        append("\n同行：${b.travelers} 人 · 节奏$pace")
+        append("\n同行：").append(if (b.travelers > 0) "${b.travelers} 人" else "人数未定").append(" · 节奏$pace")
         if (b.selfDriving) append(" · 自驾")
         if (b.foodie) append(" · 美食优先")
         if (b.alongRoute) append("\n沿途：顺路安排景点")
@@ -166,7 +167,7 @@ object BriefRules {
             via = via,
             days = days.coerceAtLeast(0),
             startDate = date,
-            travelers = raw.travelers.coerceIn(1, 20),
+            travelers = raw.travelers.coerceIn(0, 20), // 0 = 未填（blocker 拦下，不偷偷补 1）
             preferences = raw.preferences.trim().take(300),
             avoid = raw.avoid.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10),
         )
