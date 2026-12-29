@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -52,6 +51,7 @@ import com.tripreel.core.model.MediaKind
 import com.tripreel.core.model.MediaMatchMethod
 import com.tripreel.core.model.MediaRef
 import com.tripreel.core.model.Stop
+import com.tripreel.core.model.newId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -72,21 +72,15 @@ fun MediaAssignScreen(
     onOpenFilm: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var reloadKey by remember { mutableStateOf(0) }
-    var stops by remember { mutableStateOf<List<Stop>>(emptyList()) }
-    var stopNameById by remember { mutableStateOf(emptyMap<String, String>()) }
+    val agg by remember(tripId) { container.repo.watchAggregate(tripId) }.collectAsState(initial = null)
+    val dayIndexById = remember(agg) { agg?.days.orEmpty().associate { it.id to it.index } }
+    val stops = remember(agg) { agg?.stops.orEmpty().sortedWith(compareBy({ dayIndexById[it.dayId] ?: 0 }, { it.order })) }
+    val stopNameById = remember(stops) { stops.associate { it.id to it.name } }
     // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
     val media by remember(tripId) { container.repo.watchMedia(tripId) }.collectAsState(initial = emptyList())
     var busy by remember { mutableStateOf<String?>(null) }
     var aiCaptions by remember { mutableStateOf(true) }
     var moveTarget by remember { mutableStateOf<MediaRef?>(null) }
-
-    LaunchedEffect(reloadKey) {
-        container.repo.loadAggregate(tripId)?.let { a ->
-            stops = a.stops.sortedWith(compareBy({ it.dayId }, { it.order }))
-            stopNameById = a.stops.associate { it.id to it.name }
-        }
-    }
 
     suspend fun runCaptions(photos: List<MediaRef>) {
         val llm = container.provider(AiFeature.CAPTION) ?: return
@@ -102,7 +96,13 @@ fun MediaAssignScreen(
                         if (b64 != null) {
                             busy = "AI 配文 ${done.incrementAndGet()}/${photos.size}…"
                             val stopName = stopNameById[m.stopId ?: ""]
-                            val caption = runCatching { generateCaption(llm, stopName, b64) }.getOrNull()?.caption
+                            val caption = try {
+                                generateCaption(llm, stopName, b64)?.caption
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null // 一张配文失败不影响其余
+                            }
                             if (!caption.isNullOrBlank()) container.repo.updateMediaCaption(tripId, m, caption)
                         }
                     } finally {
@@ -155,9 +155,9 @@ fun MediaAssignScreen(
             busy = "没挑到照片：相册里这些照片的日期/位置对不上站点"
             return
         }
-        val refs = picks.entries.sortedBy { it.value.takenAtMs ?: 0L }.mapIndexed { i, (sid, c) ->
+        val refs = picks.entries.sortedBy { it.value.takenAtMs ?: 0L }.map { (sid, c) ->
             MediaRef(
-                id = "md-$tripId-auto-${System.currentTimeMillis()}-$i",
+                id = newId("md"),
                 uri = c.uri,
                 kind = c.kind,
                 stopId = sid,
@@ -168,27 +168,31 @@ fun MediaAssignScreen(
             )
         }
         container.repo.importMedia(tripId, refs)
-        reloadKey++
         if (aiCaptions) runCaptions(refs.filter { it.kind == MediaKind.Photo })
         busy = "已自动挑好 ${refs.size} 站代表照，可继续手动补充或去生成影片"
-        reloadKey++
     }
 
-    val autoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants.values.any { it }) scope.launch { doAutoPick() }
+    // Android 14 可以只给部分照片：那时 READ_MEDIA_IMAGES 仍是拒绝，但选中的照片读得到
+    val mediaPerms = when {
+        android.os.Build.VERSION.SDK_INT >= 34 -> listOf(
+            android.Manifest.permission.READ_MEDIA_IMAGES,
+            android.Manifest.permission.READ_MEDIA_VIDEO,
+            android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        )
+        android.os.Build.VERSION.SDK_INT >= 33 -> listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
+        else -> listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    val locationPerm = if (android.os.Build.VERSION.SDK_INT >= 29) listOf(android.Manifest.permission.ACCESS_MEDIA_LOCATION) else emptyList()
+    fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(container.appCtx, p) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    val autoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (mediaPerms.any(::granted)) scope.launch { doAutoPick() }
         else busy = "未获得相册权限：可在系统设置里开启后重试"
     }
     fun requestAutoPick() {
-        val perms = if (android.os.Build.VERSION.SDK_INT >= 33) {
-            arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val missing = perms.any {
-            androidx.core.content.ContextCompat.checkSelfPermission(container.appCtx, it) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (missing) autoLauncher.launch(perms) else scope.launch { doAutoPick() }
+        val perms = mediaPerms + locationPerm
+        if (perms.all(::granted)) scope.launch { doAutoPick() } else autoLauncher.launch(perms.toTypedArray())
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -197,12 +201,12 @@ fun MediaAssignScreen(
                 busy = "导入中…"
                 val probe = MediaProbe(container.appCtx)
                 val matchStops = stops.filter { it.coord != null }.map {
-                    MatchStop(it.id, it.coord!!, it.dayId.substringAfterLast("-d").toIntOrNull() ?: 0, it.startMinutes, it.endMinutes)
+                    MatchStop(it.id, it.coord!!, dayIndexById[it.dayId] ?: 0, it.startMinutes, it.endMinutes)
                 }
                 val imported = ArrayList<MediaRef>()
                 // P0-3：逐张 EXIF/视频元数据探测挪 IO；P1-4：probe 结果直接复用，不再二次探测
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    uris.forEachIndexed { idx, uri ->
+                    uris.forEach { uri ->
                         runCatching {
                             container.appCtx.contentResolver.takePersistableUriPermission(
                                 uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
@@ -213,7 +217,7 @@ fun MediaAssignScreen(
                         val cand = MatchCandidate(uri.toString(), p.exifCoord, p.takenAtEpochMs?.let { MediaProbe.minutesOfDay(it) })
                         val res = MediaMatcher.match(cand, matchStops)
                         imported += probe.toMediaRef(
-                            id = "md-$tripId-${System.currentTimeMillis()}-$idx",
+                            id = newId("md"),
                             tripId = tripId,
                             uri = uri.toString(),
                             kind = kind,
@@ -225,12 +229,19 @@ fun MediaAssignScreen(
                 }
                 container.repo.importMedia(tripId, imported)
                 busy = null
-                reloadKey++
                 if (aiCaptions) runCaptions(imported.filter { it.kind == MediaKind.Photo })
                 busy = null
-                reloadKey++
             }
         }
+    }
+
+    // 选择器本身不需要权限，但没有位置权限就读不到照片坐标；拒绝也照样能选，只是要手动挂站
+    val pickPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        picker.launch(arrayOf("image/*", "video/*"))
+    }
+    fun pickMedia() {
+        val perms = mediaPerms + locationPerm
+        if (locationPerm.all(::granted)) picker.launch(arrayOf("image/*", "video/*")) else pickPermLauncher.launch(perms.toTypedArray())
     }
 
     Scaffold(
@@ -244,7 +255,7 @@ fun MediaAssignScreen(
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { picker.launch(arrayOf("image/*", "video/*")) }) {
+                Button(onClick = { pickMedia() }) {
                     Text("选择照片/视频")
                 }
                 Spacer(Modifier.width(12.dp))
@@ -268,7 +279,7 @@ fun MediaAssignScreen(
             val grouped = media.filter { it.stopId != null }.groupBy { it.stopId }
             val unassigned = media.filter { it.stopId == null }
             LazyColumn(Modifier.fillMaxSize()) {
-                grouped.entries.sortedBy { it.key ?: "" }.forEach { (sid, list) ->
+                grouped.entries.sortedBy { e -> stops.indexOfFirst { it.id == e.key } }.forEach { (sid, list) ->
                     item(key = "h-$sid") {
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 6.dp),

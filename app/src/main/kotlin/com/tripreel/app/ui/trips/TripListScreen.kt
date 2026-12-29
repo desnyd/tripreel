@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -51,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,16 +60,18 @@ import com.tripreel.app.di.AppContainer
 import com.tripreel.app.ui.checkup.CheckupScore
 import com.tripreel.app.ui.theme.TripReel
 import com.tripreel.core.domain.expense.ExpenseSplit
-import com.tripreel.core.domain.expense.SplitItem
+import com.tripreel.core.domain.guide.OnTrip
+import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.model.Trip
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 首页（仪表盘化）：英雄卡 CTA + 每张旅程卡自带状态条——
+ * 首页：正在进行（或最近要出发）的行程放最上面，其次才是新建和其他旅程。每张卡自带状态条——
  * 出发倒计时 / 体检分 / 素材数 / 台账待结算，行后行程直接给「去成片」入口。
  * 亮点不该藏在子页：打开首页就要能看见每段旅程"进行到哪一步"。
  */
@@ -80,85 +82,74 @@ fun TripListScreen(
     /** prefill 非空 = 用户点了「当季去哪儿」的某一句，进规划页后自动分析。 */
     onNewTrip: (prefill: String?) -> Unit,
     onCopyPaste: () -> Unit,
-    onFootprint: () -> Unit,
     onSettings: () -> Unit,
     onOpenFilm: (String) -> Unit = {},
-    onYearFilm: (Int) -> Unit = {},
 ) {
     // Flow 必须 remember：watchXxx() 每次调用返回新 Flow，collectAsState 会因 key 变化在每次重组时取消并重订阅
-    val trips by remember { container.repo.watchTrips() }.collectAsState(initial = emptyList())
+    val trips by remember { container.repo.watchTrips() }.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<Trip?>(null) }
-    var showYearDialog by remember { mutableStateOf(false) }
-    val years = remember(trips) { com.tripreel.app.film.YearFilmFactory.yearsOf(trips) }
 
     Scaffold(topBar = {
         TopAppBar(
             title = { Text("旅程", style = MaterialTheme.typography.titleLarge) },
             actions = {
-                if (years.isNotEmpty()) {
-                    TextButton(onClick = { showYearDialog = true }) { Text("年度", fontWeight = FontWeight.SemiBold) }
-                }
-                TextButton(onClick = onFootprint) { Text("足迹", fontWeight = FontWeight.SemiBold) }
                 IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, contentDescription = "设置") }
             },
         )
     }) { pad ->
-        Column(
-            Modifier
-                .padding(pad)
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
+        val all = trips ?: return@Scaffold // 还没读出来，别先闪一下「还没有旅程」
+        val focus = OnTrip.focus(all, LocalDate.now())
+        LazyColumn(
+            Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
         ) {
-            HeroCard(onNewTrip = { onNewTrip(null) }, onCopyPaste = onCopyPaste)
-            DraftJobCard(
-                container = container,
-                onOpen = onOpen,
-                onSettings = onSettings,
-                onManual = { onNewTrip(null) },
-            )
-            SeasonalIdeasRow(onPick = { sentence -> onNewTrip(sentence) })
-            Spacer(Modifier.height(14.dp))
-            if (trips.isEmpty()) {
-                Text(
-                    "还没有旅程——上面两种方式，一句话或一篇笔记就能开始",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            if (container.repo.loadAggregate(SampleTrip.ID) == null) {
-                                container.repo.saveAggregate(SampleTrip.build(LocalDate.now()))
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("🎁 载入「大理·丽江 3 日」示例，先逛一圈所有功能") }
-            } else {
-                Text(
-                    "我的旅程 · ${trips.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            item {
+                DraftJobCard(container = container, onOpen = onOpen, onSettings = onSettings, onManual = { onNewTrip(null) })
+                FilmExportCard(container, onOpenFilm)
             }
-            Spacer(Modifier.height(6.dp))
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                items(trips, key = { it.id }) { trip ->
-                    TripCard(
-                        trip = trip,
-                        container = container,
-                        onClick = { onOpen(trip.id) },
-                        onDelete = { pendingDelete = trip },
-                        onOpenFilm = { onOpenFilm(trip.id) },
-                    )
+            if (all.isEmpty()) {
+                item { HeroCard(onNewTrip = { onNewTrip(null) }, onCopyPaste = onCopyPaste) }
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                if (container.repo.loadAggregate(SampleTrip.ID) == null) {
+                                    container.repo.saveAggregate(SampleTrip.build(LocalDate.now()))
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("🎁 载入「大理·丽江 3 日」示例，先逛一圈所有功能") }
+                }
+            } else {
+                focus?.let { t ->
+                    item(key = t.id) {
+                        TripCard(t, container, onClick = { onOpen(t.id) }, onDelete = { pendingDelete = t }, onOpenFilm = { onOpenFilm(t.id) }, focused = true)
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { onNewTrip(null) }, modifier = Modifier.weight(1f)) { Text("＋ 新行程") }
+                        OutlinedButton(onClick = onCopyPaste, modifier = Modifier.weight(1f)) { Text("抄作业") }
+                    }
+                }
+                val rest = all.filter { it.id != focus?.id }
+                if (rest.isNotEmpty()) {
+                    item {
+                        Text(
+                            if (focus != null) "其他旅程 · ${rest.size}" else "我的旅程 · ${rest.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(rest, key = { it.id }) { t ->
+                    TripCard(t, container, onClick = { onOpen(t.id) }, onDelete = { pendingDelete = t }, onOpenFilm = { onOpenFilm(t.id) })
                 }
             }
+            item { SeasonalIdeasRow(onPick = { sentence -> onNewTrip(sentence) }) }
         }
     }
 
@@ -176,31 +167,9 @@ fun TripListScreen(
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
         )
     }
-
-    if (showYearDialog) {
-        AlertDialog(
-            onDismissRequest = { showYearDialog = false },
-            title = { Text("生成年度回顾影片") },
-            text = {
-                Column {
-                    Text("把选中年份的所有旅程合成一部回顾片——每段旅程浓缩成影片里的一天。",
-                        style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(8.dp))
-                    years.forEach { y ->
-                        TextButton(
-                            onClick = { showYearDialog = false; onYearFilm(y) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("$y 年（${trips.count { it.startDate?.take(4) == y.toString() }} 段旅程）") }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showYearDialog = false }) { Text("取消") } },
-        )
-    }
 }
 
-/** 全宽渐变英雄卡：主 CTA + 次选「抄作业」，替代原右下角 FAB。 */
+/** 第一次用时的大入口：主 CTA + 次选「抄作业」。有了行程就让位给行程。 */
 @Composable
 private fun HeroCard(onNewTrip: () -> Unit, onCopyPaste: () -> Unit) {
     Column(
@@ -277,24 +246,24 @@ private fun TripCard(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onOpenFilm: () -> Unit,
+    /** 首页置顶的当前行程：换醒目底色，途中多显示「今天去哪」。 */
+    focused: Boolean = false,
 ) {
-    val context = LocalContext.current
     // Flow 必须 remember：每张卡 3 个订阅，不 remember 就是「每次重组都取消并重订阅 = 反复查库」
     val media by remember(trip.id) { container.repo.watchMedia(trip.id) }.collectAsState(initial = emptyList())
     val expenses by remember(trip.id) { container.repo.watchExpenses(trip.id) }.collectAsState(initial = emptyList())
     val payments by remember(trip.id) { container.repo.watchPayments(trip.id) }.collectAsState(initial = emptyList())
+    val settings by remember(trip.id) { container.repo.watchSettings(trip.id) }.collectAsState(initial = TripSettings())
+    val agg by remember(trip.id) { container.repo.watchAggregate(trip.id) }.collectAsState(initial = null)
     var score by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(trip.id, trip.updatedAt) {
-        val a = container.repo.loadAggregate(trip.id)
+    LaunchedEffect(agg) {
         // 行程检查是 CPU 活：别占主线程，卡片一多首页滚动会掉帧
-        score = a?.let { withContext(Dispatchers.Default) { CheckupScore.score(CheckupScore.run(it)) } }
+        score = agg?.let { withContext(Dispatchers.Default) { CheckupScore.score(CheckupScore.run(it)) } }
     }
     val phase = remember(trip.startDate, trip.days) { tripPhase(trip, LocalDate.now()) }
     val postTrip = phase?.first == true
-    val unsettled = remember(expenses, payments) {
-        val travelers = context.getSharedPreferences("tripreel_trip_cfg", android.content.Context.MODE_PRIVATE)
-            .getString("travelers.${trip.id}", "我").orEmpty()
-            .split("、", ",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+    val unsettled = remember(expenses, payments, settings) {
+        val travelers = com.tripreel.app.ui.expense.splitNames(settings.companions)
         if (travelers.size > 1 && expenses.isNotEmpty()) {
             ExpenseSplit.settle(
                 expenses.filter { it.payer.isNotEmpty() }.map { com.tripreel.app.ui.expense.expenseSplitItem(it, travelers) },
@@ -303,12 +272,14 @@ private fun TripCard(
         } else 0
     }
 
+    // 置顶卡底色有颜色，次要文字要跟着换才看得清
+    val soft = if (focused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onDelete),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = if (focused) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
@@ -327,7 +298,7 @@ private fun TripCard(
                         trip.startDate?.let { append(" · $it") }
                         if (trip.travelers > 1) append(" · ${trip.travelers}人")
                     }
-                    Text(meta, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(meta, style = MaterialTheme.typography.bodyMedium, color = soft)
                 }
                 // 阶段徽章：行前带倒计时，行后提示成片
                 phase?.let { (post, daysUntil) ->
@@ -341,7 +312,7 @@ private fun TripCard(
                         Modifier
                             .background(
                                 if (post) MaterialTheme.colorScheme.secondaryContainer
-                                else MaterialTheme.colorScheme.primaryContainer,
+                                else if (focused) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.primaryContainer,
                                 RoundedCornerShape(999.dp),
                             )
                             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -358,7 +329,7 @@ private fun TripCard(
                 var menuOpen by remember { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "「${trip.name}」的更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.MoreVert, contentDescription = "「${trip.name}」的更多操作", tint = soft)
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("打开") }, onClick = { menuOpen = false; onClick() })
@@ -367,6 +338,14 @@ private fun TripCard(
                             onClick = { menuOpen = false; onDelete() },
                         )
                     }
+                }
+            }
+            if (focused) agg?.let { a ->
+                val now = LocalDateTime.now()
+                OnTrip.today(a.trip, a.days, now.toLocalDate())?.let { day ->
+                    val next = OnTrip.next(a.stops.filter { it.dayId == day.id }, now.hour * 60 + now.minute)
+                    Spacer(Modifier.height(8.dp))
+                    Text("今天 Day ${day.index}" + (next?.let { " · 下一站 ${it.name}" } ?: " · 今天的安排都走完了"), style = MaterialTheme.typography.titleMedium)
                 }
             }
             // 状态条：行程健康分 / 素材 / 台账——亮点前置，不用点进去才知道进度
@@ -382,7 +361,7 @@ private fun TripCard(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     chips.forEach { c ->
-                        Text(c, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(c, style = MaterialTheme.typography.labelMedium, color = soft)
                     }
                 }
             }
@@ -406,7 +385,7 @@ private fun TripCard(
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = soft,
                         modifier = Modifier.size(18.dp),
                     )
                 }

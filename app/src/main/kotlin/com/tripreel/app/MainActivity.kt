@@ -37,8 +37,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.tripreel.app.ui.theme.ThemePrefs.load(getSharedPreferences("tripreel_ui", MODE_PRIVATE))
-        share = parseShare(intent)
-        openTrip = parseOpenTrip(intent)
+        // 重建（含进程被回收后恢复）时 intent 还是原来那个：导航栈已自行恢复，别再跳一次
+        if (savedInstanceState == null) {
+            share = parseShare(intent)
+            openTrip = parseOpenTrip(intent)
+        }
         // 通知权限只问一次，且在「有价值的时刻」（第一次点生成行程）问，不是启动就弹
         container.askNotificationPermission = {
             val prefs = getSharedPreferences("tripreel_ui", MODE_PRIVATE)
@@ -72,8 +75,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        share = parseShare(intent)
-        openTrip = parseOpenTrip(intent)
+        // 新 intent 不是分享时，不能把还没消费的上一次分享冲掉
+        parseShare(intent)?.let { share = it }
+        parseOpenTrip(intent)?.let { openTrip = it }
     }
 
     /** 通知 Intent → 直达目标。同一个 Intent 只消费一次（Activity 重建时 intent 还在，别重复跳）。 */

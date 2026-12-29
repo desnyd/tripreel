@@ -141,6 +141,50 @@ class ItineraryDraftServiceTest {
     }
 
     @Test
+    fun 名称对不上的站标为疑似且保留用户看到的名字() = runTest {
+        val amap = object : AMapClient by FakeAMap() {
+            override suspend fun searchPlace(keywords: String, city: String?, types: String?, limit: Int) =
+                listOf(AmapPoi("X1", "黑龙潭大酒店", p3, "住宿", "丽江", null, null, null, null, openTime = "00:00-24:00"))
+        }
+        val store = FakeTripStore()
+        val out = ItineraryDraftService(FakeLlm(fixture), amap, RouteMeasureService(amap, { "2026-11-23" }), store).generate(req)
+        val stop = store.saved!!.stops.first { it.id == "t9-d2a1" }
+        assertEquals("黑龙潭", stop.name) // 不静默改成高德的名字
+        assertTrue(stop.suspect)
+        assertEquals("黑龙潭大酒店 · 丽江", stop.matchedName)
+        assertNull(stop.openTime) // 别人家的营业时间不能拿来做闭馆体检
+        assertTrue((out as ItineraryDraftService.Outcome.Success).unresolved.any { it.name == "黑龙潭" && it.foundAs != null })
+    }
+
+    @Test
+    fun 匹配的站带上营业时间供闭馆体检() = runTest {
+        val amap = object : AMapClient by FakeAMap() {
+            override suspend fun searchPlace(keywords: String, city: String?, types: String?, limit: Int) =
+                listOf(AmapPoi("X1", keywords, p3, "景点", city, null, null, null, null, openTime = "09:00-17:00 周一闭馆"))
+        }
+        val store = FakeTripStore()
+        ItineraryDraftService(FakeLlm(fixture), amap, RouteMeasureService(amap, { "2026-11-23" }), store).generate(req)
+        assertEquals("09:00-17:00 周一闭馆", store.saved!!.stops.first { it.name == "玉龙雪山" }.openTime)
+    }
+
+    @Test
+    fun 实测途中取消不留半成品行程() = runTest {
+        val amap = object : AMapClient by FakeAMap() {
+            override suspend fun routeDriving(origin: LatLng, destination: LatLng, strategy: String): RouteResult =
+                throw kotlinx.coroutines.CancellationException("用户取消")
+        }
+        val store = FakeTripStore()
+        var cancelled = false
+        try {
+            ItineraryDraftService(FakeLlm(fixture), amap, RouteMeasureService(amap, { "2026-11-23" }), store).generate(req)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertNull(store.saved)
+    }
+
+    @Test
     fun 坏JSON返回PARSE不入库() = runTest {
         val (svc, _, store) = service(FakeLlm("抱歉，我无法生成"))
         val out = svc.generate(req)

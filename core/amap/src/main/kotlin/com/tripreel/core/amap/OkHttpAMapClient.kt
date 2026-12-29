@@ -240,8 +240,11 @@ class OkHttpAMapClient(
         private val INFO_REGEX = Regex("\"info\"\\s*:\\s*\"([^\"]*)\"")
         private val INFOCODE_REGEX = Regex("\"infocode\"\\s*:\\s*\"?([0-9]+)\"?")
 
-        /** 限流/配额类：10021 CUQPS 并发超限、10022 DUQPS 日配额瞬限、10003 并发超限 → 退避重试有意义。 */
-        val RETRYABLE_CODES: Set<String> = setOf("10021", "10022", "10003")
+        /**
+         * 只重试「过一会儿就好」的：10004 分钟内过频、10014/10019/10020/10021 QPS 超限。
+         * 10003/10044 是当日配额用尽，重试只会白等，直接报给用户。
+         */
+        val RETRYABLE_CODES: Set<String> = setOf("10004", "10014", "10019", "10020", "10021")
     }
 }
 

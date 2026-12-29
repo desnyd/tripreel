@@ -22,7 +22,7 @@ A local-first Android travel companion: before the trip it is a serious itinerar
 - **Scene tuning before export** — drop scenes, reorder photos inside a stop, rewrite captions; pacing presets (compact / standard / relaxed).
 - **Clean MP4, no watermark** — H.264 or H.265 (≈40% smaller), 1080p/30fps default with automatic 720p fallback, 30–90 s target length, straight into your gallery, one-tap share to WeChat.
 - **Built-in soundtrack, zero copyright risk** — three BGM tracks (upbeat / warm / epic) are *synthesized by code* at runtime, plus optional on-device TTS narration that reads your captions.
-- **Year in review** — merge every trip of a year into one retrospective film.
+- **Year in review** — merge every trip of a year into one retrospective film. *(frozen; entry in Settings)*
 
 **The planner refuses to lie.** AI drafts are parsed as strict JSON and every stop must pass a mandatory AMap POI verification gate — self-reported distances and coordinates are never trusted (roadbook research shows self-reported mileage inflated up to 112%). Unverified stops stay visibly unverified until resolved.
 
@@ -38,7 +38,7 @@ A local-first Android travel companion: before the trip it is a serious itinerar
 - **Weather backfill** for each day · **packing list** (AI or rule template from weather/altitude/self-drive)
 - **Export** — single-file HTML roadbook (offline-viewable, embedded static map, `amapuri://` deep links that open AMap navigation) + paper-style poster image
 - **Expense ledger** — per-expense participants, four split modes (equal / exact amounts / weights / payer-only), AA settlement with minimal transfers and payment records, multi-currency with conversion, **receipt photo OCR** (AI), CSV export, category donut chart, budget vs actual
-- **Footprint map** — cities/provinces lit up by your trips, shareable card
+- **Footprint map** — cities/provinces lit up by your trips, shareable card *(frozen; entry in Settings)*
 
 ### After the trip
 - **Photo attach** — EXIF GPS auto-snapping to nearest stop + manual upload fallback + auto-pick representative shots per stop (coordinate radius, photo-over-video ranking, sharpness/size)
@@ -64,7 +64,7 @@ Dependency rule: `app`/`feature` → `core` only, one direction. All pure logic 
 
 ## Getting started
 
-Prerequisites: JDK 17, Android SDK (compileSdk 34), Gradle 8.7.
+Prerequisites: JDK 17, Android SDK (compileSdk 34); Gradle comes with the wrapper.
 
 1. Create `local.properties` (never committed):
 
@@ -87,8 +87,8 @@ release_key_password=…
 2. Build & test:
 
 ```bash
-gradle :app:assembleDebug          # debug APK
-gradle test testDebugUnitTest      # all unit tests
+./gradlew :app:assembleDebug          # debug APK
+./gradlew test testDebugUnitTest      # all unit tests
 ```
 
 3. In-app settings: add your AMap Web-Service key and (optionally) AI provider keys — DeepSeek / OpenAI / Anthropic / any OpenAI-compatible base URL (including LAN `http://` endpoints for local models). Keys are stored in the **AndroidKeyStore** (AES-256-GCM), on-device only.

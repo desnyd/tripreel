@@ -24,7 +24,7 @@ import kotlin.coroutines.resumeWithException
 
 internal val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-internal fun defaultHttp(): OkHttpClient =
+fun defaultHttp(): OkHttpClient =
     OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.MINUTES) // 长行程 JSON 生成慢
@@ -409,6 +409,7 @@ internal class AnthropicContent(@SerialName("type") val type: String = "", @Seri
 @Serializable
 internal class AnthropicResponse(
     @SerialName("content") val content: List<AnthropicContent> = emptyList(),
+    @SerialName("stop_reason") val stopReason: String? = null,
     @SerialName("error") val error: AnthErr? = null,
 )
 
@@ -468,7 +469,7 @@ class AnthropicProvider(
             mapOf(
                 "model" to JsonPrimitive(cfg.model),
                 "max_tokens" to JsonPrimitive(maxTokens), // Anthropic 必填
-                "temperature" to JsonPrimitive(temperature),
+                // 不发 temperature：Claude 4.7 起对非默认采样参数直接返回 400
                 "system" to JsonPrimitive(system), // system 是顶层字段，不在 messages 里
                 "messages" to JsonArray(
                     listOf(
@@ -496,6 +497,8 @@ class AnthropicProvider(
         if (code !in 200..299) {
             throw LlmException(id, parsed?.error?.message ?: text.take(500), code)
         }
+        // 截断的 JSON 会在下游报成「格式不对」，这里直接说清原因
+        if (parsed?.stopReason == "max_tokens") throw LlmException(id, "回答超出长度上限被截断，请减少天数或城市后重试", code)
         val content = parsed?.content?.filter { it.type == "text" }
             ?.joinToString("\n") { it.text ?: "" }
             ?.takeIf { it.isNotBlank() }

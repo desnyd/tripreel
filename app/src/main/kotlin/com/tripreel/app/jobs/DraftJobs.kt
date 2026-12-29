@@ -5,6 +5,7 @@ import com.tripreel.app.di.AppContainer
 import com.tripreel.app.notify.Notifier
 import com.tripreel.core.ai.brief.TripBrief
 import com.tripreel.core.data.pipeline.ItineraryDraftService
+import com.tripreel.core.model.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +86,7 @@ class DraftJobs(private val container: AppContainer) {
         job = scope.launch {
             val outcome = try {
                 service.generate(
-                    ItineraryDraftService.requestFrom("t$startedAt", brief),
+                    ItineraryDraftService.requestFrom(newId("t"), brief),
                     onStage = { stage -> (_state.value as? State.Running)?.let { _state.value = it.copy(stage = stage) } },
                 )
             } catch (e: CancellationException) {
@@ -123,7 +124,13 @@ class DraftJobs(private val container: AppContainer) {
     private fun noteOf(ok: ItineraryDraftService.Outcome.Success): String = when {
         !container.amapConfigured() -> "文字版已生成（里程为 AI 估算，配高德 Key 后可核对路线）"
         ok.unresolved.isEmpty() -> "已核对 ${ok.summary.measuredPlanned} 段路线"
-        else -> "${ok.unresolved.size} 个地点没在高德找到：${ok.unresolved.joinToString("、") { it.name }.take(60)}，进去点标着「📍地图上还没定位」的地点，搜索后选一个即可"
+        else -> {
+            val (suspect, missing) = ok.unresolved.partition { it.foundAs != null }
+            listOfNotNull(
+                missing.takeIf { it.isNotEmpty() }?.let { "${it.size} 个地点没在高德找到：${it.joinToString("、") { s -> s.name }.take(60)}" },
+                suspect.takeIf { it.isNotEmpty() }?.let { "${it.size} 个地点可能找错了：${it.joinToString("、") { s -> s.name }.take(60)}" },
+            ).joinToString("；") + "。进去点开带标记的地点确认或重新搜索"
+        }
     }
 
     private fun notifyIfBackground(outcome: ItineraryDraftService.Outcome, title: String) {

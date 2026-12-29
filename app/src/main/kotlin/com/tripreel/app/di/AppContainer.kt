@@ -9,6 +9,7 @@ import com.tripreel.core.ai.LlmProvider
 import com.tripreel.core.ai.createProvider
 import com.tripreel.core.ai.generateClimate
 import com.tripreel.app.analytics.LocalFunnel
+import com.tripreel.app.film.FilmExports
 import com.tripreel.app.jobs.DraftJobs
 import com.tripreel.core.amap.AMapClient
 import com.tripreel.core.amap.CoordTransform
@@ -19,10 +20,15 @@ import com.tripreel.core.data.pipeline.ItineraryDraftService
 import com.tripreel.core.data.pipeline.RouteMeasureService
 import com.tripreel.core.data.pipeline.WeatherService
 import com.tripreel.core.data.repo.TripRepository
+import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.data.secret.AndroidKeystoreApiKeyStore
 import com.tripreel.core.data.secret.ApiKeyStore
 import com.tripreel.core.model.LatLng
 import java.time.LocalDate
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /** AI 用途（Q5：每个功能可选模型，未单独配置则回落到全局默认）。 */
 enum class AiFeature { DRAFT, COPY, PACKING, CAPTION, RECEIPT }
@@ -36,6 +42,10 @@ class AppContainer(app: Application) {
 
     private val db = TripDatabase.get(app)
     val repo = TripRepository(db.tripDao(), db.mediaDao(), db.packingDao(), db.cityPinDao(), db.expenseDao(), db.paymentDao())
+
+    /** 不跟页面走的小写入（设置项等）：主线程排队保证先后顺序，用户立刻返回也不会丢最后一次输入。 */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     val backup = com.tripreel.core.data.backup.BackupService(repo)
 
     // P0-3：Keystore 解密走内存缓存（每个高德请求解密一次 → 只解密一次）
@@ -116,6 +126,22 @@ class AppContainer(app: Application) {
     fun remindersEnabled(): Boolean = cfg.getBoolean("reminders", true)
     fun setRemindersEnabled(enabled: Boolean) { cfg.edit().putBoolean("reminders", enabled).apply() }
 
+    val filmExports = FilmExports()
+
+    /** 旧 SharedPreferences 里的行程设置搬进库（只搬还存在的行程；搬完删键，下次启动什么都不做）。 */
+    fun migrateLegacyTripSettings() {
+        val prefs = appCtx.getSharedPreferences(LegacyTripSettings.PREFS, Context.MODE_PRIVATE)
+        val legacy = LegacyTripSettings.parse(prefs.all)
+        if (legacy.isEmpty()) return
+        appScope.launch {
+            legacy.forEach { (id, old) ->
+                // 已经在新版里改过的不覆盖
+                if (repo.trip(id) != null) repo.updateSettings(id) { cur -> if (cur == TripSettings()) old else cur }
+            }
+            prefs.edit().apply { prefs.all.keys.filter(LegacyTripSettings::isLegacyKey).forEach(::remove) }.apply()
+        }
+    }
+
     /** 后台行程生成：不绑定任何页面，点「生成」后用户可立刻回首页。 */
     val draftJobs = DraftJobs(this)
 
@@ -136,6 +162,7 @@ class AppContainer(app: Application) {
         cfg.edit().apply { if (kind == null) remove("feature.${feature.name}") else putString("feature.${feature.name}", kind.name) }.apply()
 
     fun modelFor(kind: LlmKind): String = cfg.getString("model.${kind.name}", null)
+        ?.takeUnless { it in RETIRED_MODELS } // 旧版默认值被存进了 prefs：模型已退役，回落新默认
         ?: com.tripreel.app.BuildConfig.CUSTOM_MODEL.takeIf { kind == LlmKind.OPENAI_COMPAT_CUSTOM && it.isNotBlank() }
         ?: defaultModel(kind)
 
@@ -164,6 +191,9 @@ class AppContainer(app: Application) {
         visionModel = visionModelFor(kind),
     )
 
+    /** 各家 AI 共用一个 client：连接池与线程池只有一份，连续调用能复用连接。 */
+    private val llmHttp = com.tripreel.core.ai.defaultHttp()
+
     /** 未配 Key 返回 null：UI 引导去设置页，绝不吞错继续。例外：局域网自定义渠道可不带 Key。 */
     fun provider(feature: AiFeature): LlmProvider? {
         val kind = kindFor(feature)
@@ -172,7 +202,7 @@ class AppContainer(app: Application) {
             if (kind != LlmKind.OPENAI_COMPAT_CUSTOM) return null
             key = "not-needed" // 局域网 Ollama/LM Studio 不校验，占位过 Bearer 头
         }
-        return createProvider(configFor(kind).copy(apiKey = key))
+        return createProvider(configFor(kind).copy(apiKey = key), llmHttp)
     }
 
     fun draftServiceOrNull(): ItineraryDraftService? =
@@ -181,10 +211,13 @@ class AppContainer(app: Application) {
     companion object {
         const val KEY_AMAP = "amap"
 
+        /** 本 App 曾经的默认值、现已被供应商下线的模型名。 */
+        internal val RETIRED_MODELS = setOf("claude-3-5-haiku-latest", "claude-3-5-haiku-20241022")
+
         fun defaultModel(kind: LlmKind): String = when (kind) {
             LlmKind.DEEPSEEK -> "deepseek-chat"
             LlmKind.OPENAI -> "gpt-4o-mini"
-            LlmKind.ANTHROPIC -> "claude-3-5-haiku-latest"
+            LlmKind.ANTHROPIC -> "claude-haiku-5-5"
             LlmKind.OPENAI_COMPAT_CUSTOM -> "qwen-plus"
         }
 

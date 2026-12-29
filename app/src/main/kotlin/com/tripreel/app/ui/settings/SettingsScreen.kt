@@ -28,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +49,7 @@ import kotlinx.coroutines.launch
  * Key 存 Keystore，其余存明文 prefs；功能级模型回落全局默认。
  */
 @Composable
-fun SettingsScreen(container: AppContainer, back: () -> Unit) {
+fun SettingsScreen(container: AppContainer, back: () -> Unit, onFootprint: () -> Unit, onYearFilm: (Int) -> Unit) {
     Scaffold(topBar = {
         TopAppBar(
             title = { Text("设置") },
@@ -74,6 +75,7 @@ fun SettingsScreen(container: AppContainer, back: () -> Unit) {
             item { UsageCard(container) }
             item { BackupCard(container) }
             item { DiagnosticsCard(container) }
+            item { FrozenFeaturesCard(container, onFootprint, onYearFilm) }
         }
     }
 }
@@ -101,6 +103,24 @@ private fun AppearanceCard() {
                         onClick = { com.tripreel.app.ui.theme.ThemePrefs.set(ctx, m) },
                         label = { Text(label) },
                     )
+                }
+            }
+        }
+    }
+}
+
+/** 足迹和年度影片：不再加新功能，入口从首页收到这里。 */
+@Composable
+private fun FrozenFeaturesCard(container: AppContainer, onFootprint: () -> Unit, onYearFilm: (Int) -> Unit) {
+    val trips by remember { container.repo.watchTrips() }.collectAsState(initial = emptyList())
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("足迹与年度影片", style = MaterialTheme.typography.titleMedium)
+            Text("可以继续用，暂不增加新功能。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(onClick = onFootprint, label = { Text("足迹地图") })
+                com.tripreel.app.film.YearFilmFactory.yearsOf(trips).forEach { y ->
+                    AssistChip(onClick = { onYearFilm(y) }, label = { Text("$y 年度影片") })
                 }
             }
         }

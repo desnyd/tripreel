@@ -51,6 +51,14 @@ class LegSyncTest {
     }
 
     @Test
+    fun `站点换了坐标 两侧旧里程作废 实拍轨迹保留 别的段不动`() {
+        val gps = RouteGeometry(RouteSource.Gps, listOf(here, here), 1.0, 10.0)
+        val out = LegSync.relocated(listOf(measured("A", "B").copy(actual = gps), measured("B", "C"), measured("C", "D")), setOf("B"))
+        assertEquals(listOf(true, true, false), out.map { it.planned == null })
+        assertEquals(gps, out[0].actual)
+    }
+
+    @Test
     fun `GPS实拍轨迹随保留的路段一起保留`() {
         val gps = measured("A", "B").copy(actual = RouteGeometry(RouteSource.Gps, listOf(here, here), 1.0, 10.0))
         val out = LegSync.resync(listOf(d1), listOf(stop("A", "d1", 1), stop("B", "d1", 2)), listOf(gps))

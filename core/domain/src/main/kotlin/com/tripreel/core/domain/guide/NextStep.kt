@@ -33,7 +33,7 @@ object NextSteps {
         // 住宿和餐饮不算「要去的地方」：只有它们的行程仍然是空的
         val places = stops.count { it.type != StayType.Hotel && it.type != StayType.Restaurant }
         if (places == 0) {
-            return NextStep(StepKind.AddStops, "先加几个要去的地方", "点每天右侧的「＋站」搜索地点，选中就带坐标入库，可以连续添加")
+            return NextStep(StepKind.AddStops, "先加几个要去的地方", "点每天右侧的「＋ 加地点」搜索地点，选中就带坐标入库，可以连续添加")
         }
         val start = trip.startDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             ?: return NextStep(StepKind.SetDate, "设出发日期", "有了日期才能看天气、穿衣建议和节假日提醒")

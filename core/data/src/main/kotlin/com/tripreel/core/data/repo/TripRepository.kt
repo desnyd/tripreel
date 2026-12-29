@@ -6,9 +6,11 @@ import com.tripreel.core.data.dao.MediaDao
 import com.tripreel.core.data.dao.PackingDao
 import com.tripreel.core.data.dao.PaymentDao
 import com.tripreel.core.data.dao.TripDao
+import com.tripreel.core.data.dao.TripWithChildren
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.ExpenseEntity
 import com.tripreel.core.data.entity.PaymentEntity
+import com.tripreel.core.data.entity.TripSettingsEntity
 import com.tripreel.core.data.mapper.Mappers
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
@@ -18,7 +20,10 @@ import com.tripreel.core.model.Stop
 import com.tripreel.core.model.Trip
 import com.tripreel.core.model.TripMeta
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** 行程聚合：Trip + Days + Stops + Legs 一起进出（v1 简单粗暴，性能足够）。 */
 data class TripAggregate(
@@ -76,6 +81,15 @@ data class Payment(
     val note: String,
 )
 
+/** 行程的用户设置：同行人名单（原文）、预算、影片微调（格式由影片页定义，这里只存取）。 */
+@kotlinx.serialization.Serializable
+data class TripSettings(
+    val companions: String = "我",
+    val budgetCents: Long = 0,
+    val filmExclude: String = "",
+    val filmOrder: String = "",
+)
+
 interface ExpenseStore {
     fun watchExpenses(tripId: String): Flow<List<Expense>>
     suspend fun addExpense(expense: Expense)
@@ -103,23 +117,24 @@ class TripRepository(
 
     suspend fun trip(id: String): Trip? = tripDao.trip(id)?.let(Mappers::fromEntity)
 
-    override suspend fun loadAggregate(tripId: String): TripAggregate? {
-        val t = tripDao.trip(tripId) ?: return null
-        return TripAggregate(
-            trip = Mappers.fromEntity(t),
-            days = tripDao.days(tripId).map(Mappers::fromEntity),
-            stops = tripDao.stops(tripId).map(Mappers::fromEntity),
-            legs = tripDao.legs(tripId).map(Mappers::fromEntity),
-        )
-    }
+    override suspend fun loadAggregate(tripId: String): TripAggregate? = tripDao.full(tripId)?.toAggregate()
+
+    /** 持续观察一个行程：任何写入（编辑、实测回填、天气回填）都会推来最新聚合，页面不必自己记得重载。 */
+    fun watchAggregate(tripId: String): Flow<TripAggregate?> = tripDao.watchFull(tripId).map { it?.toAggregate() }
+
+    private fun TripWithChildren.toAggregate() = TripAggregate(
+        trip = Mappers.fromEntity(trip),
+        days = days.sortedBy { it.dayIndex }.map(Mappers::fromEntity),
+        stops = stops.sortedBy { it.orderIndex }.map(Mappers::fromEntity),
+        legs = legs.map(Mappers::fromEntity),
+    )
 
     /** 聚合保存：整体替换子表 + revision 自增（调用方给出未自增的 trip）。 */
     override suspend fun saveAggregate(agg: TripAggregate): Long {
         val newRevision = agg.trip.revision + 1
         val bumped = agg.trip.copy(revision = newRevision, updatedAt = System.currentTimeMillis())
-        tripDao.upsertTrip(Mappers.toEntity(bumped))
-        tripDao.replaceTripChildren(
-            tripId = agg.trip.id,
+        tripDao.saveTrip(
+            trip = Mappers.toEntity(bumped),
             days = agg.days.map(Mappers::toEntity),
             stops = agg.stops.map { Mappers.toEntity(it, agg.trip.id) },
             legs = agg.legs.map { Mappers.toEntity(it, agg.trip.id) },
@@ -150,34 +165,37 @@ class TripRepository(
     /** 定向写 trip 一行（名称/meta 等），不碰子表。 */
     suspend fun updateTrip(trip: Trip) = tripDao.upsertTrip(Mappers.toEntity(trip))
 
-    /** 天气回填的定向写：只更新 days（见 TripStore.updateDays 的原因）。 */
-    override suspend fun updateDays(tripId: String, days: List<Day>) =
-        tripDao.updateDays(days.map { Mappers.toEntity(it) })
+    /** 只写天气一列：回填用的是请求前的 Day 快照，整行写会把期间改的日期/标题盖回去。 */
+    override suspend fun updateDayWeather(tripId: String, days: List<Day>) =
+        tripDao.setDaysWeather(days.associate { it.id to Mappers.toEntity(it).weatherJson })
 
-    /** 读 trip → 换 meta → 写回这一行，不碰 days/stops/legs。 */
-    override suspend fun updateTripMeta(tripId: String, meta: TripMeta) {
-        val t = trip(tripId) ?: return
-        tripDao.upsertTrip(Mappers.toEntity(t.copy(meta = meta)))
-    }
+    override suspend fun updateTripMeta(tripId: String, meta: TripMeta) =
+        tripDao.setTripMeta(tripId, Mappers.encodeMeta(meta))
 
     /** P1-2 定向写：设出发日期=trip 一行 + days 若干行，不碰 stops/legs。 */
-    suspend fun setStartDate(trip: Trip, days: List<Day>) {
-        tripDao.upsertTrip(Mappers.toEntity(trip))
-        tripDao.updateDays(days.map(Mappers::toEntity))
-    }
+    suspend fun setStartDate(trip: Trip, days: List<Day>) =
+        tripDao.updateTripAndDays(Mappers.toEntity(trip), days.map(Mappers::toEntity))
 
     /** P1-2 定向写：＋一天=trip 计数一行 + 新 day 一行。 */
-    suspend fun appendDay(trip: Trip, day: Day) {
-        tripDao.upsertTrip(Mappers.toEntity(trip))
-        tripDao.insertDays(listOf(Mappers.toEntity(day)))
+    suspend fun appendDay(trip: Trip, day: Day) = tripDao.appendDay(Mappers.toEntity(trip), Mappers.toEntity(day))
+
+    /** 全部子表由外键级联清理（v8）。 */
+    suspend fun deleteTrip(tripId: String) = tripDao.deleteTrip(tripId)
+
+    // ---------- 行程设置（同行人/预算/影片微调） ----------
+
+    fun watchSettings(tripId: String): Flow<TripSettings> = tripDao.watchSettings(tripId).map { e ->
+        e?.let { TripSettings(it.companions, it.budgetCents, it.filmExclude, it.filmOrder) } ?: TripSettings()
     }
 
-    suspend fun deleteTrip(tripId: String) {
-        tripDao.deleteTrip(tripId)
-        tripDao.deleteDays(tripId)
-        tripDao.deleteStops(tripId)
-        tripDao.deleteLegs(tripId)
-    }
+    /** 读改写排队执行：连续输入时后写的一定覆盖先写的，也不会冲掉别的设置项。 */
+    suspend fun updateSettings(tripId: String, change: (TripSettings) -> TripSettings) =
+        settingsLock.withLock { saveSettings(tripId, change(watchSettings(tripId).first())) }
+
+    private val settingsLock = Mutex()
+
+    suspend fun saveSettings(tripId: String, s: TripSettings) =
+        tripDao.upsertSettings(TripSettingsEntity(tripId, s.companions, s.budgetCents, s.filmExclude, s.filmOrder))
 
     // ---------- Media ----------
 
@@ -191,10 +209,10 @@ class TripRepository(
     suspend fun mediaOnce(tripId: String): List<MediaRef> =
         mediaDao.mediaOnce(tripId).map(Mappers::fromEntity)
 
-    /** 按 uri 去重导入（重复选择同一张照片不产生新行；P2-2 一次 IN 查询替代逐条 COUNT）。 */
+    /** 按 uri 在本行程内去重（重复选择同一张照片不产生新行；别的行程用过这张照片不影响）。 */
     suspend fun importMedia(tripId: String, media: List<MediaRef>) {
         if (media.isEmpty()) return
-        val existing = mediaDao.existingUris(media.map { it.uri }).toSet()
+        val existing = mediaDao.urisOf(tripId).toSet()
         val fresh = media.filterNot { it.uri in existing }
         if (fresh.isNotEmpty()) mediaDao.insertAll(fresh.map { Mappers.toEntity(it, tripId) })
     }
@@ -212,10 +230,8 @@ class TripRepository(
     fun watchPacking(tripId: String): Flow<List<PackingItem>> =
         packingDao.watchItems(tripId).map { list -> list.map(Mappers::fromEntity) }
 
-    suspend fun replacePacking(tripId: String, items: List<PackingItem>) {
-        packingDao.clear(tripId)
-        packingDao.insertAll(items.map(Mappers::toEntity))
-    }
+    suspend fun replacePacking(tripId: String, items: List<PackingItem>) =
+        packingDao.replace(tripId, items.map(Mappers::toEntity))
 
     suspend fun setPackingChecked(id: String, checked: Boolean) = packingDao.setChecked(id, checked)
 
@@ -245,10 +261,8 @@ class TripRepository(
 
     override suspend fun deleteExpense(id: String) = expenseDao.delete(id)
 
-    override suspend fun replaceExpenses(tripId: String, expenses: List<Expense>) {
-        expenseDao.clear(tripId)
-        expenseDao.insertAll(expenses.map { it.toEntity() })
-    }
+    override suspend fun replaceExpenses(tripId: String, expenses: List<Expense>) =
+        expenseDao.replace(tripId, expenses.map { it.toEntity() })
 
     // ---------- Payments（结算记录） ----------
 
@@ -264,8 +278,8 @@ class TripRepository(
     override suspend fun deletePayment(id: String) = paymentDao.delete(id)
 
     override suspend fun replacePayments(tripId: String, payments: List<Payment>) {
-        paymentDao.clear(tripId)
-        paymentDao.insertAll(
+        paymentDao.replace(
+            tripId,
             payments.map { PaymentEntity(it.id, it.tripId, it.fromName, it.toName, it.amountCents, it.date, it.note, System.currentTimeMillis()) },
         )
     }

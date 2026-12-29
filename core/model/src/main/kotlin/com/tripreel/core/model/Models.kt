@@ -93,7 +93,12 @@ data class Stop(
     val notes: String? = null,
     /** 高德 business.open_time 原文（"09:00-17:00 周一闭馆"），营业时间体检用。 */
     val openTime: String? = null,
-)
+    /** 高德命中的地点名（含城市）；与 name 不同不代表错，看 [suspect]。 */
+    val matchedName: String? = null,
+) {
+    /** 疑似：高德有结果，但名称或城市对不上，坐标可能是错的，等用户确认。 */
+    val suspect: Boolean get() = coord != null && !verified && matchedName != null
+}
 
 /** 天。 */
 @Serializable

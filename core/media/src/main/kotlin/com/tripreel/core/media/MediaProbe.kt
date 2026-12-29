@@ -3,7 +3,10 @@ package com.tripreel.core.media
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import com.tripreel.core.domain.media.VideoMeta
 import com.tripreel.core.model.LatLng
 import com.tripreel.core.model.MediaKind
 import com.tripreel.core.model.MediaMatchMethod
@@ -26,9 +29,20 @@ class MediaProbe(private val context: Context) {
     )
 
     fun probe(uri: Uri, kind: MediaKind): ProbeResult {
-        val (coord, taken) = if (kind == MediaKind.Photo) readImageExif(uri) else Pair(null, null)
-        val dur = if (kind == MediaKind.Video) readVideoDuration(uri) else null
-        return ProbeResult(coord, taken, dur)
+        val read: (Uri) -> ProbeResult? = if (kind == MediaKind.Photo) ::readImage else ::readVideo
+        return original(uri)?.let(read) ?: read(uri) ?: ProbeResult(null, null, null)
+    }
+
+    /**
+     * Android 10+ 默认把媒体里的位置信息抹掉再给 App，要拿原件必须显式声明（且有 ACCESS_MEDIA_LOCATION 权限）。
+     * 文件选择器给的是文档 URI，先换成对应的媒体库 URI。换不到或没权限时返回 null / 打开失败，调用方回退普通读法。
+     */
+    private fun original(uri: Uri): Uri? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val media = if (uri.authority == MediaStore.AUTHORITY) uri else MediaStore.getMediaUri(context, uri)
+            media?.let(MediaStore::setRequireOriginal)
+        }.getOrNull()
     }
 
     /** 组装 MediaRef；吸附结果（stopId/matchMethod）由调用方用 MediaMatcher 决定后传入。probed 传入已探测结果可免二次 EXIF/解码（P1-4）。 */
@@ -46,21 +60,24 @@ class MediaProbe(private val context: Context) {
         )
     }
 
-    private fun readImageExif(uri: Uri): Pair<LatLng?, Long?> = runCatching {
+    private fun readImage(uri: Uri): ProbeResult? = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
             val exif = ExifInterface(input)
-            val latLng = FloatArray(2)
-            val coord = if (exif.getLatLong(latLng)) LatLng(latLng[0].toDouble(), latLng[1].toDouble()) else null
+            val coord = exif.latLong?.let { LatLng(it[0], it[1]) }?.takeUnless { it.lat == 0.0 && it.lng == 0.0 }
             val taken = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.let { parseExifDateTime(it) }
-            coord to taken
-        } ?: Pair(null, null)
-    }.getOrDefault(Pair(null, null))
+            ProbeResult(coord, taken, null)
+        }
+    }.getOrNull()
 
-    private fun readVideoDuration(uri: Uri): Long? = runCatching {
+    private fun readVideo(uri: Uri): ProbeResult? = runCatching {
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(context, uri)
-            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            ProbeResult(
+                exifCoord = VideoMeta.location(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)),
+                takenAtEpochMs = VideoMeta.takenAt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)),
+                durationMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(),
+            )
         } finally {
             runCatching { r.release() }
         }

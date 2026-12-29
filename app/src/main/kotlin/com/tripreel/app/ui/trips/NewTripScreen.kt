@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import com.tripreel.app.di.AppContainer
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.newId
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -66,7 +68,7 @@ fun NewTripScreen(
     prefill: String? = null,
 ) {
     // 带灵感句进来时留在 AI 页：没配 Key 也让用户看到那句话和「去设置」引导，而不是悄悄掉进手动表单
-    var manual by remember { mutableStateOf(container.provider(AiFeature.DRAFT) == null && prefill == null) }
+    var manual by rememberSaveable { mutableStateOf(container.provider(AiFeature.DRAFT) == null && prefill == null) }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -96,12 +98,12 @@ fun NewTripScreen(
 @Composable
 private fun ManualForm(container: AppContainer, onCreated: (String) -> Unit, goAi: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf("") }
-    var origin by remember { mutableStateOf("") }
-    var destination by remember { mutableStateOf("") }
-    var daysText by remember { mutableStateOf("3") }
-    var startDate by remember { mutableStateOf<LocalDate?>(null) }
-    var travelers by remember { mutableStateOf("2") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var origin by rememberSaveable { mutableStateOf("") }
+    var destination by rememberSaveable { mutableStateOf("") }
+    var daysText by rememberSaveable { mutableStateOf("3") }
+    var startDate by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    var travelers by rememberSaveable { mutableStateOf("2") }
     var datePick by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -143,7 +145,7 @@ private fun ManualForm(container: AppContainer, onCreated: (String) -> Unit, goA
             val n = daysText.toIntOrNull() ?: 0
             if (name.isBlank()) { err = "给行程起个名"; return@Button }
             if (n !in 1..60) { err = "天数 1-60"; return@Button }
-            val tripId = "t" + System.currentTimeMillis()
+            val tripId = newId("t")
             val start = startDate
             val trip = Trip(
                 id = tripId,

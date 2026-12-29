@@ -2,6 +2,7 @@ package com.tripreel.core.data.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -34,7 +35,11 @@ data class TripEntity(
     val metaJson: String? = null,
 )
 
-@Entity(tableName = "days", indices = [Index("tripId")])
+@Entity(
+    tableName = "days",
+    indices = [Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class DayEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -45,7 +50,11 @@ data class DayEntity(
     val weatherJson: String? = null,
 )
 
-@Entity(tableName = "stops", indices = [Index("dayId"), Index("tripId")])
+@Entity(
+    tableName = "stops",
+    indices = [Index("dayId"), Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class StopEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -64,9 +73,14 @@ data class StopEntity(
     val ticketProvenanceJson: String? = null,
     val notes: String?,
     val openTime: String? = null,
+    val matchedName: String? = null,
 )
 
-@Entity(tableName = "legs", indices = [Index("tripId"), Index("fromStopId")])
+@Entity(
+    tableName = "legs",
+    indices = [Index("tripId"), Index("fromStopId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class LegEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -86,7 +100,11 @@ data class LegEntity(
     val note: String? = null,
 )
 
-@Entity(tableName = "media", indices = [Index("tripId"), Index("stopId")])
+@Entity(
+    tableName = "media",
+    indices = [Index("tripId"), Index("stopId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class MediaEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -101,7 +119,11 @@ data class MediaEntity(
     val aiCaption: String? = null,
 )
 
-@Entity(tableName = "packing", indices = [Index("tripId")])
+@Entity(
+    tableName = "packing",
+    indices = [Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class PackingEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -126,7 +148,11 @@ data class CityPinEntity(
  * v5 分账升级：splitMode EQUAL/EXACT/SHARE/SELF；participantNames 逗号名单（空=全员，兼容旧数据）；
  * sharesText 与名单对齐（SHARE=权重，EXACT=精确分）。currency+rateToCny 支持外币（amountCents 存原币分）。
  */
-@Entity(tableName = "expenses", indices = [Index("tripId")])
+@Entity(
+    tableName = "expenses",
+    indices = [Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class ExpenseEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -145,7 +171,11 @@ data class ExpenseEntity(
 )
 
 /** 结算记录（v5）：fromName 给 toName 转了 amountCents，用于把 AA 净额往下冲。 */
-@Entity(tableName = "payments", indices = [Index("tripId")])
+@Entity(
+    tableName = "payments",
+    indices = [Index("tripId")],
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
 data class PaymentEntity(
     @PrimaryKey val id: String,
     val tripId: String,
@@ -155,4 +185,20 @@ data class PaymentEntity(
     val date: String,
     val note: String,
     val createdAt: Long,
+)
+
+/**
+ * 行程的用户设置（v8，原存 SharedPreferences）：同行人名单、预算、影片微调。
+ * 单独成表而不是加进 trips：台账/影片页改设置时不会和编辑器整行写 trip 互相覆盖。
+ */
+@Entity(
+    tableName = "trip_settings",
+    foreignKeys = [ForeignKey(entity = TripEntity::class, parentColumns = ["id"], childColumns = ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
+data class TripSettingsEntity(
+    @PrimaryKey val tripId: String,
+    val companions: String,
+    val budgetCents: Long,
+    val filmExclude: String,
+    val filmOrder: String,
 )

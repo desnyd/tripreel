@@ -18,8 +18,10 @@ import com.tripreel.core.ai.draft.toTrip
 import com.tripreel.core.ai.prompt.ItineraryPrompts
 import com.tripreel.core.ai.sanitizeToJson
 import com.tripreel.core.amap.AMapClient
+import com.tripreel.core.amap.AmapPoi
 import com.tripreel.core.data.repo.TripAggregate
 import com.tripreel.core.data.repo.TripStore
+import com.tripreel.core.domain.poi.PoiMatch
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.PaceMode
@@ -144,13 +146,15 @@ class ItineraryDraftService(
             onStage("未配高德 Key：生成文字版（跳过 POI 校验与实测）…")
         }
         val conv = convertDraft(draft, req.tripId, if (amapOn) amapResolver() else PoiResolver { _, _ -> null })
-        store.saveAggregate(toAggregate(conv, req))
-        val summary = if (amapOn) {
-            onStage("逐段路线实测（段多时约 1 分钟，失败段自动估算）…")
-            measure.measureTrip(store, req.tripId)
+        val agg = toAggregate(conv, req)
+        // 先实测再入库：中途取消就什么都没写，不会留下半成品行程
+        val (measured, summary) = if (amapOn) {
+            onStage("逐段路线实测（段多时约 1 分钟）…")
+            measure.measureAll(agg)
         } else {
-            RouteMeasureService.MeasureSummary(0, 0, 0)
+            agg to RouteMeasureService.MeasureSummary(0, 0, 0)
         }
+        store.saveAggregate(measured)
         Outcome.Success(req.tripId, conv.unresolved, summary)
       } catch (e: CancellationException) {
         throw e
@@ -159,12 +163,8 @@ class ItineraryDraftService(
       }
     }
 
-    /** 高德解析：POI 文本搜索（citylimit 优先），失败去掉城市限制再试一次。 */
-    fun amapResolver(): PoiResolver = PoiResolver { query, city ->
-        val hit = amap.searchPlace(query, city, limit = 1).firstOrNull()
-            ?: city?.let { amap.searchPlace(query, null, limit = 1).firstOrNull() }
-        hit?.let { ResolvedPoi(it.id, it.name, it.location, it.cityName) }
-    }
+    /** 高德解析：单个地点搜索失败（限流/断网）降级为「没找到」，不拖垮整份草稿。 */
+    fun amapResolver(): PoiResolver = PoiResolver { query, city -> softly { amap.findPoi(query, city) } }
 
     companion object {
         internal val JSON = Json { ignoreUnknownKeys = true }
@@ -239,6 +239,8 @@ class ItineraryDraftService(
                             Provenance(source = "ai-draft", note = "AI 估价，购票前核实")
                         },
                         notes = sk.notes,
+                        openTime = sk.openTime,
+                        matchedName = sk.matchedName,
                     )
                 }
             }
@@ -262,6 +264,10 @@ class CopyPasteService(
         val category: String,
         val poiId: String?,
         val coord: com.tripreel.core.model.LatLng?,
+        /** false 且有坐标 = 疑似：默认不勾选，由用户看过命中名再决定。 */
+        val confident: Boolean = false,
+        val matchedName: String? = null,
+        val openTime: String? = null,
     ) {
         val resolved: Boolean get() = coord != null
     }
@@ -269,12 +275,21 @@ class CopyPasteService(
     suspend fun resolveAll(pois: List<com.tripreel.core.ai.draft.CopyPoi>): List<Candidate> =
         pois.map { p ->
             // 无 Key/限流时逐个降级为未解析候选（UI 灰显），绝不整体失败
-            val hit = runCatching {
-                amap.searchPlace(p.name, p.city, limit = 1).firstOrNull()
-                    ?: p.city?.let { amap.searchPlace(p.name, null, limit = 1).firstOrNull() }
-            }.getOrNull()
-            Candidate(p.name, p.city ?: hit?.cityName, p.why, p.suggestMinutes, p.category, hit?.id, hit?.location)
+            val hit = softly { amap.findPoi(p.name, p.city) }
+            Candidate(
+                p.name, p.city ?: hit?.cityName, p.why, p.suggestMinutes, p.category, hit?.poiId, hit?.coord,
+                confident = hit?.confident == true, matchedName = hit?.label,
+                openTime = hit?.takeIf { it.confident }?.openTime,
+            )
         }
+}
+
+/** 找地点：先限定城市，没有再放开全国；前几条里优先取名称和城市都对得上的，否则取第一条并标为疑似。 */
+internal suspend fun AMapClient.findPoi(name: String, city: String?): ResolvedPoi? {
+    val hits = searchPlace(name, city, limit = 5).ifEmpty { if (city == null) emptyList() else searchPlace(name, null, limit = 5) }
+    fun ok(p: AmapPoi) = PoiMatch.confident(name, city, p.name, p.cityName, p.adName)
+    val hit = hits.firstOrNull(::ok) ?: hits.firstOrNull() ?: return null
+    return ResolvedPoi(hit.id, hit.name, hit.location, hit.cityName, confident = ok(hit), openTime = hit.openTime)
 }
 
 /**
@@ -315,7 +330,7 @@ object NoteSplitter {
  * 失败降级为 null，但绝不吞协程取消：runCatching 会把 CancellationException 当普通失败吃掉，
  * 用户退出页面/点取消后协程还会继续发请求、写库。
  */
-private suspend inline fun <T> softly(block: () -> T): T? =
+internal suspend inline fun <T> softly(block: () -> T): T? =
     try {
         block()
     } catch (e: CancellationException) {
@@ -397,7 +412,7 @@ class WeatherService(
             }
         }
 
-        if (changed.isNotEmpty()) store.updateDays(tripId, changed.values.toList())
+        if (changed.isNotEmpty()) store.updateDayWeather(tripId, changed.values.toList())
         if (notes.isNotEmpty() && notes != agg.trip.meta.climateNotes) {
             store.updateTripMeta(tripId, agg.trip.meta.copy(climateNotes = notes))
         }

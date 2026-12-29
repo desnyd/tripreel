@@ -147,6 +147,7 @@ object Mappers {
         ticketProvenanceJson = s.ticketProvenance?.let { json.encodeToString(Provenance.serializer(), it) },
         notes = s.notes,
         openTime = s.openTime,
+        matchedName = s.matchedName,
     )
 
     fun fromEntity(e: StopEntity) = Stop(
@@ -165,6 +166,7 @@ object Mappers {
         ticketProvenance = e.ticketProvenanceJson?.let { runCatching { json.decodeFromString(Provenance.serializer(), it) }.getOrNull() },
         notes = e.notes,
         openTime = e.openTime,
+        matchedName = e.matchedName,
     )
 
     // ---------- Leg ----------

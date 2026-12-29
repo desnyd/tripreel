@@ -1,5 +1,8 @@
 package com.tripreel.app.film
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.flow.first
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
@@ -33,6 +36,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 
@@ -99,8 +104,8 @@ class MediaFrames(context: Context) : AutoCloseable {
  * 成片引擎（ADR-0007 路线 C）：导出尺寸的 MapView 挂 DecorView 底层（边界内参与绘制才有 surface），
  * WHEN_DIRTY 渲染 + 逐帧监听捕获：setCamera → triggerRepaint → 等一帧回调 → TextureView.getBitmap
  * → 叠 FilmOverlay → MediaCodec。
- * 循环必须跑在 Dispatchers.Default（内部 latch 等主线程）；pts 由送帧墙钟决定，
- * 虚拟时钟咬合墙钟：跟不上节拍跳帧，宁掉帧不慢放。每次导出成败记入 filesDir/debug/export.log（诊断导出可见）。
+ * 循环必须跑在 Dispatchers.Default（内部 latch 等主线程）；pts 由编码器按帧序号合成，
+ * 抓帧慢只会导出慢，不跳帧不慢放。取消在每帧之间生效，并以 CancellationException 传出。每次导出成败记入 filesDir/debug/export.log（诊断导出可见）。
  */
 class FilmEngine(private val activity: Activity) {
 
@@ -142,13 +147,23 @@ class FilmEngine(private val activity: Activity) {
             }
         }
 
-    private suspend fun exportInner(params: ExportParams, onProgress: (Float) -> Unit): Result<File> =
-        runCatching {
+    private suspend fun exportInner(params: ExportParams, onProgress: (Float) -> Unit): Result<File> {
+        val stamp = System.currentTimeMillis()
+        var finished = false
+        try {
+            return renderAndMix(params, stamp, onProgress).also { finished = it.isSuccess }
+        } finally {
+            // 取消或失败：别把几百兆的半成品留在缓存里
+            if (!finished) File(activity.cacheDir, "film").listFiles { f -> f.name.startsWith("trip_${params.trip.id}_$stamp") }?.forEach { it.delete() }
+        }
+    }
+
+    private suspend fun renderAndMix(params: ExportParams, stamp: Long, onProgress: (Float) -> Unit): Result<File> =
+        runCatchingCancellable {
             val outDir = File(activity.cacheDir, "film").apply { mkdirs() }
             // 主动防膨胀：清掉 3 天前的旧导出（用户已分享走的副本不受影响）
             val cutoff = System.currentTimeMillis() - 3L * 3600 * 1000 * 24
             runCatching { outDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() } }
-            val stamp = System.currentTimeMillis()
             val silent = File(outDir, "trip_${params.trip.id}_${stamp}_silent.mp4")
             // 部分低端机 1080p 编码器起不来：HEVC→H.264 同分辨率回退，再降 720p 重试（构图略宽，可接受）
             var effective = params
@@ -177,6 +192,8 @@ class FilmEngine(private val activity: Activity) {
                     runCatching { silent.delete() }
                     try {
                         renderSilent(effective, silent, onProgress)
+                    } catch (e2: kotlinx.coroutines.CancellationException) {
+                        throw e2
                     } catch (second: Exception) {
                         throw IllegalStateException(
                             "导出失败：${last.message ?: last.javaClass.simpleName}；降到 720p 仍失败：${second.message}",
@@ -210,6 +227,15 @@ class FilmEngine(private val activity: Activity) {
                 } else silent
             } else silent
         }
+
+    private val lifecycle = (activity as? LifecycleOwner)?.lifecycle
+
+    private fun visible() = lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) ?: true
+
+    /** App 不可见时地图不出帧，硬渲只会得到一串空白画面：停在这里等用户回来。 */
+    private suspend fun awaitVisible() {
+        lifecycle?.currentStateFlow?.first { it.isAtLeast(Lifecycle.State.STARTED) }
+    }
 
     private suspend fun renderSilent(params: ExportParams, silent: File, onProgress: (Float) -> Unit) {
         val stage = OffscreenStage()
@@ -255,6 +281,8 @@ class FilmEngine(private val activity: Activity) {
             var bgBmp: Bitmap? = null
             var bgVpt: PointF? = null
             while (true) {
+                currentCoroutineContext().ensureActive()
+                awaitVisible()
                 stage.checkMainError()
                 val tMs = (i * 1000L / params.fps)
                 val cam = tl.cameraAt(tMs)
@@ -267,13 +295,17 @@ class FilmEngine(private val activity: Activity) {
                 )
                 var mapBmp: Bitmap? = null
                 var vpt: PointF? = null
+                var complete = false
                 if (frameKey == bgKey && bgBmp != null) {
                     mapBmp = bgBmp; vpt = bgVpt
                 } else {
-                    stage.renderFrame(cam.center, cam.zoom, cam.pitch, traveled, vehPos) { bmp, pt ->
-                        mapBmp = bmp; vpt = pt
+                    stage.renderFrame(cam.center, cam.zoom, cam.pitch, traveled, vehPos) { frame ->
+                        mapBmp = frame.bitmap; vpt = frame.vehicle; complete = frame.fullyRendered
                     }
-                    if (mapBmp != null) { bgKey = frameKey; bgBmp = mapBmp; bgVpt = vpt }
+                    // 渲到一半切去了后台：这帧画面不可信，回来后重画同一帧
+                    if (!visible()) continue
+                    // 瓦片没齐的帧只用这一次：存进复用缓存会让整段静态场景都停在残缺底图上
+                    if (mapBmp != null && complete) { bgKey = frameKey; bgBmp = mapBmp; bgVpt = vpt }
                 }
                 val overlay = buildOverlayFrame(params, tMs, vpt, veh.visible, veh.headingDeg, media)
                 val bmp = mapBmp
@@ -367,8 +399,10 @@ class FilmEngine(private val activity: Activity) {
         }
     }
 
+    private class CapturedFrame(val bitmap: Bitmap?, val vehicle: PointF?, val fullyRendered: Boolean)
+
     /** 屏外舞台：所有 MapLibre 操作投递主线程，latch 同步（导出协程独占节拍）。 */
-    inner class OffscreenStage {
+    private inner class OffscreenStage {
         private var mapView: org.maplibre.android.maps.MapView? = null
         private var map: org.maplibre.android.maps.MapLibreMap? = null
         private var root: ViewGroup? = null
@@ -503,9 +537,12 @@ class FilmEngine(private val activity: Activity) {
             pitch: Double,
             traveled: List<LatLng>,
             vehicle: LatLng?,
-            onDone: (Bitmap?, PointF?) -> Unit,
+            onDone: (CapturedFrame) -> Unit,
         ) {
             val latch = CountDownLatch(1)
+            // 超时后迟到的回调不得再写结果：那时导出线程已经在画下一帧
+            val open = java.util.concurrent.atomic.AtomicBoolean(true)
+            var listener: org.maplibre.android.maps.MapView.OnDidFinishRenderingFrameListener? = null
             main.post {
                 try {
                     val mv = mapView
@@ -526,7 +563,7 @@ class FilmEngine(private val activity: Activity) {
                         updateTraveled(m, traveled)
                         lastTraveledKey = tKey
                     }
-                    mv.addOnDidFinishRenderingFrameListener(
+                    val onFrame =
                         object : org.maplibre.android.maps.MapView.OnDidFinishRenderingFrameListener {
                             private var partial = 0
                             override fun onDidFinishRenderingFrame(fullyRendered: Boolean, frameDurationNs: Double, cached: Double) {
@@ -554,23 +591,27 @@ class FilmEngine(private val activity: Activity) {
                                             )
                                         }
                                     }
-                                    onDone(bmp, pt)
+                                    if (open.compareAndSet(true, false)) onDone(CapturedFrame(bmp, pt, fullyRendered))
                                 } catch (e: Throwable) {
                                     if (mainError == null) mainError = e
                                 } finally {
                                     latch.countDown()
                                 }
                             }
-                        },
-                    )
+                        }
+                    listener = onFrame
+                    mv.addOnDidFinishRenderingFrameListener(onFrame)
                     m.triggerRepaint()
                 } catch (e: Throwable) {
                     if (mainError == null) mainError = e
                     latch.countDown()
                 }
             }
-            // CONTINUOUS 渲染下帧间隔 ~16ms；超时兜底出纸底帧继续，绝不让导出卡死
-            latch.await(1_500, TimeUnit.MILLISECONDS)
+            // 超时兜底出纸底帧继续，绝不让导出卡死；同时摘掉监听器，否则每次超时都漏一个
+            if (!latch.await(1_500, TimeUnit.MILLISECONDS)) {
+                open.set(false)
+                main.post { listener?.let { mapView?.removeOnDidFinishRenderingFrameListener(it) } }
+            }
         }
 
         private fun updateTraveled(m: org.maplibre.android.maps.MapLibreMap, traveled: List<LatLng>) {
@@ -610,6 +651,16 @@ class FilmEngine(private val activity: Activity) {
     }
 }
 
+/** runCatching 会把协程取消也包成普通失败；这里让取消照常外传，其余异常才变成 Result。 */
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
 /**
  * 成片存入系统相册 Movies/tripreel（导出后在相册直接找到播放，不必只靠分享转存）。
  * API 29+ 走 MediaStore IS_PENDING 免权限；26–28 走公共目录拷贝+媒体扫描（需 WRITE_EXTERNAL_STORAGE maxSdk28）。
@@ -625,13 +676,17 @@ fun saveFilmToGallery(context: android.content.Context, mp4: File): Boolean = ru
         }
         val uri = resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: return@runCatching false
-        resolver.openOutputStream(uri)?.use { out -> mp4.inputStream().use { it.copyTo(out) } }
-            ?: return@runCatching false
-        resolver.update(
-            uri,
-            android.content.ContentValues().apply { put(android.provider.MediaStore.Video.Media.IS_PENDING, 0) },
-            null, null,
-        )
+        try {
+            resolver.openOutputStream(uri)!!.use { out -> mp4.inputStream().use { it.copyTo(out) } }
+            resolver.update(
+                uri,
+                android.content.ContentValues().apply { put(android.provider.MediaStore.Video.Media.IS_PENDING, 0) },
+                null, null,
+            )
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null) // 空间不够等：别在相册里留下写了一半的条目
+            throw e
+        }
         true
     } else {
         val dir = java.io.File(

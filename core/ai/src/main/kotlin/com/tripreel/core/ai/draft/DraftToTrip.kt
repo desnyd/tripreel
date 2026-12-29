@@ -22,11 +22,19 @@ data class ResolvedPoi(
     val name: String,
     val coord: LatLng,
     val cityName: String?,
-)
+    /** false = 高德有结果但名称/城市对不上：保留坐标供用户确认，不算已校验。 */
+    val confident: Boolean = true,
+    val openTime: String? = null,
+) {
+    /** 给用户看的命中名：「中山公园 · 青岛市」。 */
+    val label: String get() = listOfNotNull(name, cityName?.takeIf { it.isNotBlank() }).joinToString(" · ")
+}
 
 data class UnresolvedStop(
     val dayNumber: Int,
     val name: String,
+    /** 非空 = 疑似：高德找到的是这个，要用户确认；空 = 完全没找到。 */
+    val foundAs: String? = null,
 )
 
 data class ConversionResult(
@@ -64,6 +72,8 @@ data class SkeletonStop(
     val intro: String?,
     val ticketYuan: Double?,
     val notes: String?,
+    val openTime: String? = null,
+    val matchedName: String? = null,
 )
 
 fun parseClock(s: String?): Int? {
@@ -108,15 +118,15 @@ suspend fun convertDraft(
         val dayCity = dd.city.ifBlank { draft.destination }
         dd.attractions.forEachIndexed { idx, a ->
             val resolved = resolver.resolve(a.name, a.city?.takeIf { it.isNotBlank() } ?: dayCity)
-            if (resolved == null) unresolved += UnresolvedStop(dd.day, a.name)
+            if (resolved?.confident != true) unresolved += UnresolvedStop(dd.day, a.name, resolved?.label)
             stops += SkeletonStop(
                 localId = a.id.ifBlank { "d${dd.day}a${idx + 1}" },
                 order = order++,
-                name = resolved?.name ?: a.name,
+                name = a.name, // 不用高德的名字顶替：找错了地方用户也看不出来
                 type = StayType.Attraction,
                 coord = resolved?.coord,
                 amapPoiId = resolved?.poiId,
-                verified = resolved != null,
+                verified = resolved?.confident == true,
                 startMinutes = parseClock(a.startTime),
                 endMinutes = parseClock(a.endTime),
                 intro = a.intro.ifBlank { null },
@@ -127,6 +137,8 @@ suspend fun convertDraft(
                     a.transit?.let { append("公交：$it；") }
                     a.annualPass?.let { append(if (it) "可用年卡；" else "不用年卡；") }
                 }.ifBlank { null },
+                openTime = resolved?.takeIf { it.confident }?.openTime,
+                matchedName = resolved?.label,
             )
         }
         // 餐饮轻槽位（默认不校验，用户点开可升级为已验证餐馆）
@@ -141,7 +153,7 @@ suspend fun convertDraft(
         dd.accommodation?.let { acc ->
             if (acc.area.isNotBlank()) {
                 val acc0 = resolver.resolve("$dayCity${acc.area}", null)
-                stops += SkeletonStop("d${dd.day}hotel", order++, "住：${acc.area}", StayType.Hotel, acc0?.coord, acc0?.poiId, acc0 != null, null, null, null, null, acc.type.ifBlank { null })
+                stops += SkeletonStop("d${dd.day}hotel", order++, "住：${acc.area}", StayType.Hotel, acc0?.coord, acc0?.poiId, acc0?.confident == true, null, null, null, null, acc.type.ifBlank { null }, matchedName = acc0?.label)
             }
         }
         SkeletonDay(dd.day, dd.title.ifBlank { null }, dayCity, stops)

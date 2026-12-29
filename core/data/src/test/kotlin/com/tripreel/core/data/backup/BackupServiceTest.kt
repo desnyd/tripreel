@@ -1,5 +1,6 @@
 package com.tripreel.core.data.backup
 
+import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.model.Day
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.LatLng
@@ -65,6 +66,17 @@ class BackupServiceTest {
         assertTrue(s.verified)
         assertEquals(26.87, s.coord!!.lat, 1e-9)
         assertEquals(TransportMode.Car, r.legs.first().mode)
+    }
+
+    @Test
+    fun `恢复后影片微调仍指向同一批照片，同行人与预算不丢`() {
+        val r = remapBundle(
+            bundle().copy(settings = TripSettings("我、阿青", 500_000, "m2|gone", "tOld-s1:m2,m1;gone:m1")), "tNew",
+        )
+        assertEquals("我、阿青", r.settings.companions)
+        assertEquals(500_000, r.settings.budgetCents)
+        assertEquals(r.media[1].id, r.settings.filmExclude)
+        assertEquals("${r.stops[0].id}:${r.media[1].id},${r.media[0].id}", r.settings.filmOrder)
     }
 
     @Test

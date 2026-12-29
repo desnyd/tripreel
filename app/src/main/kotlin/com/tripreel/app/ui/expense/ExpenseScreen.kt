@@ -68,6 +68,8 @@ import com.tripreel.core.domain.expense.ExpenseSplit
 import com.tripreel.core.domain.expense.PayItem
 import com.tripreel.core.domain.expense.SplitItem
 import com.tripreel.core.domain.expense.SplitMode
+import com.tripreel.core.data.repo.TripSettings
+import com.tripreel.core.model.newId
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,8 +81,8 @@ private fun fmtYuan(cents: Long): String {
     return "¥" + "%,d".format(yuan) + if (frac > 0) ".%02d".format(frac) else ""
 }
 
-private fun parseYuan(text: String): Long? =
-    text.trim().replace(",", "").toDoubleOrNull()?.let { if (it < 0) null else (it * 100).toLong() }
+internal fun parseYuan(text: String): Long? =
+    text.trim().replace(",", "").toDoubleOrNull()?.let { if (it < 0) null else Math.round(it * 100) } // 19.99 * 100 = 1998.99…，直接截断会少一分钱
 
 /** 内置粗汇率（到人民币），录入时可改；本地优先不联网。 */
 internal val RATES_TO_CNY = linkedMapOf(
@@ -89,7 +91,7 @@ internal val RATES_TO_CNY = linkedMapOf(
 )
 
 internal fun splitNames(csv: String): List<String> =
-    csv.split('，', ',').map { it.trim() }.filter { it.isNotEmpty() }
+    csv.split('，', ',', '、').map { it.trim() }.filter { it.isNotEmpty() }
 
 /** 一笔账 → AA 引擎输入（按外币折人民币结算；参与人空=全员）。 */
 fun expenseSplitItem(e: Expense, all: List<String>): SplitItem {
@@ -105,25 +107,27 @@ private val CAT_COLORS = listOf(
 
 /**
  * 支出台账 v2：按笔分摊（四种模式）+ 多币种 + 结算中心（净额/最小转账/标记已结）+ CSV 导出 + 类别环形图。
- * 同行人名单/预算存 prefs（本地优先，无账号）。
+ * 同行人名单/预算随行程存库、随备份走（本地优先，无账号）。
  */
 @Composable
-fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
+fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit, quickAdd: Boolean = false) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val cfg = remember { ctx.getSharedPreferences("tripreel_trip_cfg", android.content.Context.MODE_PRIVATE) }
     var agg by remember { mutableStateOf<TripAggregate?>(null) }
     LaunchedEffect(tripId) { agg = container.repo.loadAggregate(tripId) }
     // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
     val expenses by remember(tripId) { container.repo.watchExpenses(tripId) }.collectAsState(initial = emptyList())
     val payments by remember(tripId) { container.repo.watchPayments(tripId) }.collectAsState(initial = emptyList())
 
-    var travelersText by remember { mutableStateOf(cfg.getString("travelers.$tripId", "我") ?: "我") }
+    val settings by remember(tripId) { container.repo.watchSettings(tripId) }.collectAsState(initial = TripSettings())
+    // 输入框以本地文字为准：跟着库走的话，写库的往返延迟会把刚打的字顶回去
+    var typedTravelers by remember { mutableStateOf<String?>(null) }
+    val travelersText = typedTravelers ?: settings.companions
     val travelers = splitNames(travelersText).ifEmpty { listOf("我") }
 
-    var showDialog by remember { mutableStateOf(false) }
+    var showDialog by remember { mutableStateOf(quickAdd) }
     var editing by remember { mutableStateOf<Expense?>(null) }
-    var budgetCents by remember { mutableStateOf(cfg.getLong("budget.$tripId", 0L)) }
+    val budgetCents = settings.budgetCents
     var budgetEdit by remember { mutableStateOf(false) }
 
     val total = expenses.sumOf { it.cnyCents }
@@ -174,7 +178,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("总支出（折人民币）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(fmtYuan(total), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = TripReel.HeroGradient.last())
+                        Text(fmtYuan(total), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         val foreign = expenses.filter { it.currency != "CNY" }
                         if (foreign.isNotEmpty()) {
                             Text(
@@ -182,7 +186,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        // 预算 vs 实际（B8）：预算存 prefs，超支变红
+                        // 预算 vs 实际（B8）：超支变红
                         if (budgetCents > 0L) {
                             val over = total > budgetCents
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -205,7 +209,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                                         .fillMaxWidth((total.toFloat() / budgetCents).coerceIn(0f, 1f))
                                         .height(8.dp)
                                         .background(
-                                            if (over) MaterialTheme.colorScheme.error else TripReel.HeroGradient.last(),
+                                            if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                             RoundedCornerShape(999.dp),
                                         ),
                                 )
@@ -267,7 +271,10 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                         Text("结算中心", style = MaterialTheme.typography.titleSmall)
                         OutlinedTextField(
                             value = travelersText,
-                            onValueChange = { travelersText = it; cfg.edit().putString("travelers.$tripId", it).apply() },
+                            onValueChange = { v ->
+                                typedTravelers = v
+                                container.appScope.launch { container.repo.updateSettings(tripId) { it.copy(companions = v) } }
+                            },
                             label = { Text("同行人（逗号分隔，第一列默认「我」）") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -284,7 +291,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                                                     if (v > 0) "应收 ${fmtYuan(v)}" else "应付 ${fmtYuan(-v)}",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = if (v > 0) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                                                    color = if (v > 0) TripReel.ok else MaterialTheme.colorScheme.error,
                                                 )
                                             }
                                         }
@@ -299,7 +306,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
                                                 scope.launch {
                                                     container.repo.addPayment(
                                                         Payment(
-                                                            id = "pm-" + System.currentTimeMillis(),
+                                                            id = newId("pm"),
                                                             tripId = tripId,
                                                             fromName = tr.from, toName = tr.to,
                                                             amountCents = tr.amountCents,
@@ -386,8 +393,7 @@ fun ExpenseScreen(container: AppContainer, tripId: String, back: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     val cents = text.trim().takeIf { it.isNotEmpty() }?.let { parseYuan(it) } ?: 0L
-                    budgetCents = cents
-                    cfg.edit().putLong("budget.$tripId", cents).apply()
+                    container.appScope.launch { container.repo.updateSettings(tripId) { it.copy(budgetCents = cents) } }
                     budgetEdit = false
                 }) { Text("保存") }
             },
@@ -628,7 +634,7 @@ private fun ExpenseDialog(
                 }
                 onSave(
                     Expense(
-                        id = current?.id ?: "ex-" + System.currentTimeMillis(),
+                        id = current?.id ?: newId("ex"),
                         tripId = current?.tripId ?: tripId,
                         category = category.name,
                         amountCents = cents,

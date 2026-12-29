@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import com.tripreel.core.model.PaceMode
 import com.tripreel.core.model.StayType
 import com.tripreel.core.model.Stop
 import com.tripreel.core.model.Trip
+import com.tripreel.core.model.newId
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,10 +63,12 @@ fun CopyPasteScreen(
     goSettings: () -> Unit,
     initialText: String? = null,
     initialImages: List<android.net.Uri> = emptyList(),
+    /** 分享内容已收进本页；不通知的话，去趟设置再回来会把改过的文字又盖回去。 */
+    onInitialUsed: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf(initialText ?: "") }
-    var images by remember { mutableStateOf(initialImages) }
+    var text by rememberSaveable { mutableStateOf(initialText ?: "") }
+    var images by rememberSaveable { mutableStateOf(initialImages) }
     var busy by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -73,11 +77,10 @@ fun CopyPasteScreen(
     var suggestedDays by remember { mutableStateOf(2) }
 
     // 已在本页时再次分享：刷新预填而不是被 remember 吞掉
-    androidx.compose.runtime.LaunchedEffect(initialText) {
+    androidx.compose.runtime.LaunchedEffect(initialText, initialImages) {
         if (!initialText.isNullOrBlank()) text = initialText
-    }
-    androidx.compose.runtime.LaunchedEffect(initialImages) {
         if (initialImages.isNotEmpty()) images = initialImages
+        onInitialUsed()
     }
 
     val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -128,9 +131,11 @@ fun CopyPasteScreen(
                                 } else {
                                     candidates = CopyPasteService(container.amap).resolveAll(
                                         names.map { com.tripreel.core.ai.draft.CopyPoi(name = it) },
-                                    ).also { cands -> checked = cands.indices.filter { cands[it].resolved }.toSet() }
-                                    status = "离线切出 ${names.size} 个点，${candidates!!.count { it.resolved }} 个通过高德校验（配置 AI 能读懂更复杂的笔记）"
+                                    ).also { cands -> checked = cands.indices.filter { cands[it].confident }.toSet() }
+                                    status = "离线切出 ${names.size} 个点，${candidates!!.count { it.confident }} 个通过高德校验（配置 AI 能读懂更复杂的笔记）"
                                 }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 status = "失败：${e.message?.take(100)}"
                             }
@@ -154,8 +159,10 @@ fun CopyPasteScreen(
                             val draft = generateCopyPaste(llm, text, b64)
                             suggestedDays = draft.suggestedDays ?: 2
                             candidates = CopyPasteService(container.amap).resolveAll(draft.pois)
-                                .also { cands -> checked = cands.indices.filter { cands[it].resolved }.toSet() }
-                            status = "提取 ${draft.pois.size} 个点，${candidates!!.count { it.resolved }} 个通过高德校验"
+                                .also { cands -> checked = cands.indices.filter { cands[it].confident }.toSet() }
+                            status = "提取 ${draft.pois.size} 个点，${candidates!!.count { it.confident }} 个通过高德校验"
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             status = "失败：${e.message?.take(100)}"
                         }
@@ -178,10 +185,11 @@ fun CopyPasteScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(c.name + (c.city?.let { "（$it）" } ?: ""))
                                 Text(
-                                    if (c.resolved) c.why.ifBlank { c.category } + (c.suggestMinutes?.let { " · 建议${it}分钟" } ?: "")
+                                    if (c.resolved && !c.confident) "高德找到的是「${c.matchedName}」，确认是这里再勾选"
+                                    else if (c.resolved) c.why.ifBlank { c.category } + (c.suggestMinutes?.let { " · 建议${it}分钟" } ?: "")
                                     else "高德查无此点，无法加入（可改名后重试提取）",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (c.resolved) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                                    color = if (c.confident) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
@@ -199,7 +207,7 @@ fun CopyPasteScreen(
                 }
                 Button(enabled = checked.isNotEmpty() && !saving, onClick = {
                     saving = true // 连点会建出两个行程并触发两次导航
-                    val tripId = "t" + System.currentTimeMillis()
+                    val tripId = newId("t")
                     val sel = checked.sorted().map { list[it] }
                     val perDay = (sel.size + suggestedDays - 1) / suggestedDays
                     val agg = buildAggregate(tripId, sel, perDay)
@@ -231,7 +239,9 @@ private fun buildAggregate(tripId: String, sel: List<CopyPasteService.Candidate>
             },
             coord = c.coord,
             amapPoiId = c.poiId,
-            verified = c.resolved,
+            verified = true, // 疑似的默认不勾，勾上就是用户看过命中名后的确认
+            openTime = c.openTime,
+            matchedName = c.matchedName,
             notes = c.why.takeIf { it.isNotBlank() },
         )
     }

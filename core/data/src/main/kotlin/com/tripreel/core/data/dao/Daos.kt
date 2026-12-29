@@ -1,11 +1,14 @@
 package com.tripreel.core.data.dao
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import com.tripreel.core.data.entity.CityPinEntity
 import com.tripreel.core.data.entity.DayEntity
 import com.tripreel.core.data.entity.ExpenseEntity
@@ -15,7 +18,16 @@ import com.tripreel.core.data.entity.PackingEntity
 import com.tripreel.core.data.entity.PaymentEntity
 import com.tripreel.core.data.entity.StopEntity
 import com.tripreel.core.data.entity.TripEntity
+import com.tripreel.core.data.entity.TripSettingsEntity
 import kotlinx.coroutines.flow.Flow
+
+/** 行程聚合的一次性快照（关联表不保证顺序，由仓库排序）。 */
+data class TripWithChildren(
+    @Embedded val trip: TripEntity,
+    @Relation(parentColumn = "id", entityColumn = "tripId") val days: List<DayEntity>,
+    @Relation(parentColumn = "id", entityColumn = "tripId") val stops: List<StopEntity>,
+    @Relation(parentColumn = "id", entityColumn = "tripId") val legs: List<LegEntity>,
+)
 
 @Dao
 interface TripDao {
@@ -25,17 +37,18 @@ interface TripDao {
     @Query("SELECT * FROM trips WHERE id = :id")
     suspend fun trip(id: String): TripEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** 必须是 @Upsert：REPLACE 会先删父行，外键级联会把整个行程的子表一起清空。 */
+    @Upsert
     suspend fun upsertTrip(trip: TripEntity)
 
-    @Query("SELECT * FROM days WHERE tripId = :tripId ORDER BY dayIndex")
-    suspend fun days(tripId: String): List<DayEntity>
+    /** 行程与日/站/段在同一事务里读，任何一张表变了都会重发：不会读到「站变了路段没跟上」。 */
+    @Transaction
+    @Query("SELECT * FROM trips WHERE id = :id")
+    fun watchFull(id: String): Flow<TripWithChildren?>
 
-    @Query("SELECT * FROM stops WHERE tripId = :tripId ORDER BY orderIndex")
-    suspend fun stops(tripId: String): List<StopEntity>
-
-    @Query("SELECT * FROM legs WHERE tripId = :tripId")
-    suspend fun legs(tripId: String): List<LegEntity>
+    @Transaction
+    @Query("SELECT * FROM trips WHERE id = :id")
+    suspend fun full(id: String): TripWithChildren?
 
     @Query("DELETE FROM days WHERE tripId = :tripId")
     suspend fun deleteDays(tripId: String)
@@ -96,6 +109,43 @@ interface TripDao {
         insertLegs(legs)
     }
 
+    /** 聚合整体保存：trip 与子表同一事务，中途失败不留「行程在、站点没了」。 */
+    @Transaction
+    suspend fun saveTrip(trip: TripEntity, days: List<DayEntity>, stops: List<StopEntity>, legs: List<LegEntity>) {
+        upsertTrip(trip)
+        replaceTripChildren(trip.id, days, stops, legs)
+    }
+
+    @Transaction
+    suspend fun updateTripAndDays(trip: TripEntity, days: List<DayEntity>) {
+        upsertTrip(trip)
+        updateDays(days)
+    }
+
+    @Transaction
+    suspend fun appendDay(trip: TripEntity, day: DayEntity) {
+        upsertTrip(trip)
+        insertDays(listOf(day))
+    }
+
+    @Query("UPDATE days SET weatherJson = :weatherJson WHERE id = :dayId")
+    suspend fun setDayWeather(dayId: String, weatherJson: String?)
+
+    @Transaction
+    suspend fun setDaysWeather(weatherByDay: Map<String, String?>) {
+        weatherByDay.forEach { (id, json) -> setDayWeather(id, json) }
+    }
+
+    @Query("UPDATE trips SET metaJson = :metaJson WHERE id = :tripId")
+    suspend fun setTripMeta(tripId: String, metaJson: String?)
+
+    @Query("SELECT * FROM trip_settings WHERE tripId = :tripId")
+    fun watchSettings(tripId: String): Flow<TripSettingsEntity?>
+
+    @Upsert
+    suspend fun upsertSettings(settings: TripSettingsEntity)
+
+    /** 子表（日/站/段/照片引用/清单/台账/结算/设置）由外键级联清理。 */
     @Query("DELETE FROM trips WHERE id = :tripId")
     suspend fun deleteTrip(tripId: String)
 }
@@ -124,9 +174,9 @@ interface MediaDao {
     @Query("SELECT COUNT(*) FROM media WHERE uri = :uri")
     suspend fun countByUri(uri: String): Int
 
-    /** P2-2：导入去重一次 IN 查询，替代逐条 COUNT。 */
-    @Query("SELECT uri FROM media WHERE uri IN (:uris)")
-    suspend fun existingUris(uris: List<String>): List<String>
+    /** 去重只看本行程：同一张照片可以属于两个行程（恢复备份产生的副本就是这样）。 */
+    @Query("SELECT uri FROM media WHERE tripId = :tripId")
+    suspend fun urisOf(tripId: String): List<String>
 }
 
 @Dao
@@ -139,6 +189,12 @@ interface PackingDao {
 
     @Insert
     suspend fun insertAll(items: List<PackingEntity>)
+
+    @Transaction
+    suspend fun replace(tripId: String, items: List<PackingEntity>) {
+        clear(tripId)
+        insertAll(items)
+    }
 
     @Query("UPDATE packing SET checked = :checked WHERE id = :id")
     suspend fun setChecked(id: String, checked: Boolean)
@@ -175,6 +231,12 @@ interface ExpenseDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(expenses: List<ExpenseEntity>)
+
+    @Transaction
+    suspend fun replace(tripId: String, expenses: List<ExpenseEntity>) {
+        clear(tripId)
+        insertAll(expenses)
+    }
 }
 
 @Dao
@@ -193,4 +255,10 @@ interface PaymentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(payments: List<PaymentEntity>)
+
+    @Transaction
+    suspend fun replace(tripId: String, payments: List<PaymentEntity>) {
+        clear(tripId)
+        insertAll(payments)
+    }
 }

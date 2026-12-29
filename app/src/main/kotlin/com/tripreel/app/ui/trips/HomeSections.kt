@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tripreel.app.di.AppContainer
+import com.tripreel.app.film.FilmExports
 import com.tripreel.app.jobs.DraftJobs
 import com.tripreel.core.domain.guide.SeasonalIdeas
 import kotlinx.coroutines.delay
@@ -92,6 +93,36 @@ internal fun DraftJobCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 影片在后台导出时，首页看得到进度和结果。年度影片（key 不是行程）只显示状态。 */
+@Composable
+internal fun FilmExportCard(container: AppContainer, onOpenFilm: (String) -> Unit) {
+    val state by container.filmExports.state.collectAsState()
+    val s = state ?: return
+    val open: (() -> Unit)? = if (s.key.startsWith("year-")) null else ({ onOpenFilm(s.key) })
+    Spacer(Modifier.height(10.dp))
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (s is FilmExports.State.Failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when (s) {
+                    is FilmExports.State.Running -> "正在导出影片 ${(s.progress * 100).toInt()}%"
+                    is FilmExports.State.Done -> if (s.inGallery) "影片已存入相册" else "影片已导出，还没存进相册"
+                    is FilmExports.State.Failed -> "影片没导出来：${s.message}"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            open?.let { TextButton(onClick = it) { Text("查看") } }
+            if (s is FilmExports.State.Running) TextButton(onClick = { container.filmExports.cancel() }) { Text("取消") }
+            else TextButton(onClick = { container.filmExports.dismiss() }) { Text("关闭") }
         }
     }
 }

@@ -2,8 +2,12 @@ package com.tripreel.core.ai.brief
 
 import com.tripreel.core.model.PaceMode
 import java.time.LocalDate
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** 要游览的城市；days=null 表示由 AI 按顺路与景点密度分配天数。 */
+@Serializable
 data class CityVisit(val name: String, val days: Int? = null)
 
 /**
@@ -13,6 +17,7 @@ data class CityVisit(val name: String, val days: Int? = null)
  * originHasStops / destinationHasStops 决定起终点城市里是否真的排景点：
  * 上海→北京，上海只是出发点；「玩完回上海」，终点上海只是返程。
  */
+@Serializable
 data class TripBrief(
     val origin: String = "",
     val destination: String = "",
@@ -33,6 +38,13 @@ data class TripBrief(
     /** 用户第一句原话，行程里留档。 */
     val requirement: String? = null,
 )
+
+/** 界面被系统回收时把简报存成文字。旧版本存的看不懂就从空简报开始。 */
+object TripBriefJson {
+    private val json = Json { ignoreUnknownKeys = true }
+    fun encode(b: TripBrief): String = json.encodeToString(b)
+    fun decode(s: String): TripBrief = runCatching { json.decodeFromString<TripBrief>(s) }.getOrDefault(TripBrief())
+}
 
 /** 一轮对话的产出：给用户看的回复、更新后的简报、规范化时发现的问题（要让用户看见，不静默改）。 */
 data class BriefTurn(val brief: TripBrief, val reply: String, val warnings: List<String>)

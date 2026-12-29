@@ -116,14 +116,14 @@ fun FootprintScreen(container: AppContainer, back: () -> Unit) {
                                 "${stat.cities.size}",
                                 style = MaterialTheme.typography.displaySmall,
                                 fontWeight = FontWeight.Black,
-                                color = TripReel.HeroGradient.last(),
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             Text(" 城 · ", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                             Text(
                                 "${stat.provinces.size}",
                                 style = MaterialTheme.typography.displaySmall,
                                 fontWeight = FontWeight.Black,
-                                color = TripReel.HeroGradient.last(),
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             Text(" 省", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         }

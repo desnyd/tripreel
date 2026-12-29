@@ -8,7 +8,6 @@ import com.tripreel.core.model.LatLng
 import com.tripreel.core.model.Leg
 import com.tripreel.core.model.RouteSource
 import com.tripreel.core.model.Stop
-import com.tripreel.core.model.TransportKind
 import com.tripreel.core.model.Trip
 
 /**
@@ -102,9 +101,9 @@ object RoadbookExporter {
                 val c = s.coord
                 if (pid != null && c != null) {
                     val g = gcj(c)
-                    sb.append("<a href=\"amapuri://poi/detail?poiname=").append(escape(uriPart(s.name)))
+                    sb.append("<a href=\"amapuri://poi/detail?poiname=").append(escape(AmapLink.uriPart(s.name)))
                         .append("&lat=").append(g.lat).append("&lon=").append(g.lng)
-                        .append("&poiid=").append(escape(uriPart(pid))).append("\">高德</a>")
+                        .append("&poiid=").append(escape(AmapLink.uriPart(pid))).append("\">高德</a>")
                 }
                 val ticket = s.ticketYuan
                 if (ticket != null && ticket > 0) {
@@ -167,18 +166,9 @@ object RoadbookExporter {
         sb.append("<div class=\"leg\">→ ").append(escape(leg.mode.label)).append(" ").append(label)
         val pts = g?.points
         if (pts != null && pts.isNotEmpty()) {
-            sb.append(" <a href=\"").append(routeUri(leg, gcj)).append("\">导航</a>")
+            sb.append(" <a href=\"").append(escape(AmapLink.route(gcj(pts.last()), null, leg.mode, from = gcj(pts.first())))).append("\">导航</a>")
         }
         sb.append("</div>")
-    }
-
-    /** amapuri 路线规划：公路 t=1 驾车，其余 t=0 公交。坐标 GCJ-02。 */
-    private fun routeUri(leg: Leg, gcj: (LatLng) -> LatLng): String {
-        val from = leg.planned?.points?.firstOrNull()?.let(gcj)
-        val to = leg.planned?.points?.lastOrNull()?.let(gcj)
-        val t = if (leg.mode.kind == TransportKind.Road) "1" else "0"
-        return "amapuri://route/plan/?slat=" + (from?.lat ?: "") + "&slon=" + (from?.lng ?: "") +
-            "&dlat=" + (to?.lat ?: "") + "&dlon=" + (to?.lng ?: "") + "&t=" + t + "&dev=0&m=0"
     }
 
     private fun collectProvenanceDays(days: List<Day>, stops: List<Stop>, legs: List<Leg>): List<String> =
@@ -189,23 +179,6 @@ object RoadbookExporter {
             .distinct().sorted()
 
     private fun trimNum(v: Double): String = if (v == v.toLong().toDouble()) v.toLong().toString() else v.toString()
-
-    /**
-     * URL 查询参数里的保留字符转义（保留中文可读）。站名含 & # + 空格 = ? 会截断或串参，
-     * 之后还要再做 HTML 转义才能放进 href。
-     */
-    private fun uriPart(s: String): String = buildString {
-        for (c in s) when (c) {
-            '%' -> append("%25")
-            '&' -> append("%26")
-            '#' -> append("%23")
-            '+' -> append("%2B")
-            ' ' -> append("%20")
-            '=' -> append("%3D")
-            '?' -> append("%3F")
-            else -> append(c)
-        }
-    }
 
     internal fun escape(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")

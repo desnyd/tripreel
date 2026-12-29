@@ -1,35 +1,24 @@
 package com.tripreel.app.ui.film
 
-import android.app.Activity
-import android.content.Intent
 import android.graphics.PointF
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,13 +43,12 @@ import android.view.View
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.tripreel.app.di.AppContainer
-import com.tripreel.app.film.FilmEngine
 import com.tripreel.app.film.FilmTimelineFactory
+import com.tripreel.app.film.FilmTuning
 import com.tripreel.app.film.MediaFrames
 import com.tripreel.core.amap.CoordTransform
+import com.tripreel.core.data.repo.TripSettings
 import com.tripreel.core.domain.checkup.RoadbookNumbers
 import com.tripreel.core.film.DayCardScene
 import com.tripreel.core.film.FilmOverlay
@@ -72,319 +60,64 @@ import com.tripreel.core.film.Timeline
 import com.tripreel.core.film.TravelScene
 import com.tripreel.core.film.fadeAlpha
 import com.tripreel.feature.map.AMAP_STYLE_JSON
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilmStudioScreen(tripId: String, container: AppContainer, onBack: () -> Unit) {
-    val activity = LocalContext.current as Activity
     val scope = rememberCoroutineScope()
-    var trip by remember { mutableStateOf<com.tripreel.core.model.Trip?>(null) }
-    var agg by remember { mutableStateOf<com.tripreel.core.data.repo.TripAggregate?>(null) }
+    val agg by remember(tripId) { container.repo.watchAggregate(tripId) }.collectAsState(initial = null)
     // remember：watchXxx() 每次调用都是新 Flow，不包就会每次重组重订阅
     val media by remember(tripId) { container.repo.watchMedia(tripId) }.collectAsState(initial = emptyList())
-    var portrait by remember { mutableStateOf(true) }
-    var tMs by remember { mutableStateOf(0L) }
-    var playing by remember { mutableStateOf(false) }
-    var bgmUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var bgmVolume by remember { mutableStateOf(0.7f) }
-    // 节奏倍率（用户反馈默认偏长）：紧凑 0.65 / 标准 1.0 / 从容 1.3
-    var pace by remember { mutableStateOf(0.65) }
-    // H.265 省空间（体积约省四成）；设备无 HEVC 编码器时不显示开关
-    val hevcAvailable = remember { com.tripreel.core.film.encode.FilmEncoder.hevcEncoderAvailable() }
-    var hevc by remember { mutableStateOf(false) }
-    // 内置 BGM（B6）：代码合成三首免版权氛围曲，首次选用时生成缓存 filesDir/bgm/
-    var bgmMood by remember { mutableStateOf<com.tripreel.core.domain.bgm.BgmSynth.Mood?>(null) }
-    var bgmBusy by remember { mutableStateOf(false) }
-    // 旁白（B5）：展示场景字幕按时间戳用系统离线 TTS 读出，默认关
-    var narrate by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var exportJob by remember { mutableStateOf<Job?>(null) }
-    var exported by remember { mutableStateOf<File?>(null) }
-    var gallerySaved by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    // 场景微调（m05362 三件套）：移出/站内顺序存 prefs（非破坏，挂载关系不动），字幕直接改库
-    val cfg = remember { activity.getSharedPreferences("tripreel_trip_cfg", android.content.Context.MODE_PRIVATE) }
-    var excludeIds by remember { mutableStateOf(loadFilmExclude(cfg, tripId)) }
-    var stopOrder by remember { mutableStateOf(loadFilmOrder(cfg, tripId)) }
+    val settings by remember(tripId) { container.repo.watchSettings(tripId) }.collectAsState(initial = TripSettings())
+    // 场景微调：移出/站内顺序随行程存库（非破坏，挂载关系不动），字幕直接改库
+    val excludeIds = remember(settings) { FilmTuning.excluded(settings) }
+    val stopOrder = remember(settings) { FilmTuning.order(settings) }
+    val options = remember { FilmOptions() }
     var showTuning by remember { mutableStateOf(false) }
     var captionTarget by remember { mutableStateOf<com.tripreel.core.model.MediaRef?>(null) }
 
-    LaunchedEffect(tripId) {
-        agg = container.repo.loadAggregate(tripId)
-        trip = agg?.trip
+    val prepared = remember(agg, media, options.pace, excludeIds, stopOrder) {
+        agg?.let { runCatching { FilmTimelineFactory.prepare(it, media, 1080, options.pace, excludeIds, stopOrder) }.getOrNull() }
     }
-
-    val prepared = remember(agg, media, portrait, pace, excludeIds, stopOrder) {
-        agg?.let { runCatching { FilmTimelineFactory.prepare(it, media, 1080, pace, excludeIds, stopOrder) }.getOrNull() }
-    }
-    val timeline = prepared?.timeline
-
-    val bgmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) runCatching {
-            activity.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        bgmUri = uri
-        if (uri != null) bgmMood = null
-    }
-
-    /** 内置 BGM：缓存命中直接用，否则 IO 线程合成（75s 约 1-2 秒） */
-    fun pickBgmMood(mood: com.tripreel.core.domain.bgm.BgmSynth.Mood) {
-        if (bgmMood == mood) { bgmMood = null; bgmUri = null; return }
-        bgmMood = mood
-        scope.launch {
-            bgmBusy = true
-            val ok = runCatching {
-                val dir = File(activity.filesDir, "bgm").apply { mkdirs() }
-                val f = File(dir, "${mood.name}.wav")
-                if (!f.exists() || f.length() < 100_000) {
-                    val tmp = File(dir, "${mood.name}.wav.tmp")
-                    withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        tmp.outputStream().use { it.write(com.tripreel.core.domain.bgm.BgmSynth.wav(mood)) }
-                    }
-                    f.delete()
-                    tmp.renameTo(f) || f.length() >= 100_000
-                } else true
-            }.getOrDefault(false)
-            bgmBusy = false
-            if (ok) bgmUri = android.net.Uri.fromFile(File(activity.filesDir, "bgm/${mood.name}.wav"))
-            else bgmMood = null
-        }
+    fun tune(change: (TripSettings) -> TripSettings) {
+        container.appScope.launch { container.repo.updateSettings(tripId, change) }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("生成影片") },
+                title = { Text("旅行影片") },
                 navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(12.dp)) {
-            if (timeline == null) {
-                Text(
-                    "没有可入片的素材：至少需要一个带坐标的站点。去行程里校验站点、在「行后媒体」里挂照片。",
-                    modifier = Modifier.padding(24.dp),
-                )
-                return@Column
-            }
-            prepared!!.let { p ->
-                if (p.skippedStops > 0 || p.usedMedia == 0) {
-                    Text(
-                        buildString {
-                            if (p.skippedStops > 0) append("已跳过 ${p.skippedStops} 个无坐标站点；")
-                            if (p.skippedMedia > 0) append("每站最多取3条，忽略 ${p.skippedMedia} 条多余媒体（保住成片节奏）；")
-                            if (p.usedMedia == 0) append("当前没有挂上任何照片/视频——将生成纯地图路线影片。")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                FilterChip(selected = portrait, onClick = { portrait = true }, label = { Text("9:16") })
-                Spacer(Modifier.width(6.dp))
-                FilterChip(selected = !portrait, onClick = { portrait = false }, label = { Text("16:9") })
-                Spacer(Modifier.width(12.dp))
-                listOf("紧凑" to 0.65, "标准" to 1.0, "从容" to 1.3).forEach { (name, p) ->
-                    FilterChip(selected = pace == p, onClick = { pace = p; playing = false; tMs = 0 }, label = { Text(name) })
-                    Spacer(Modifier.width(6.dp))
-                }
-                Spacer(Modifier.width(6.dp))
-                val totalS = timeline.totalMs / 1000
-                Text(
-                    "时长 ${totalS}s",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (totalS > 120) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                )
-                if (totalS > 120) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("偏长：到「场景微调」移出媒体更紧凑", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                }
-                Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = { showTuning = true }) { Text("场景微调") }
-                Spacer(Modifier.width(6.dp))
-                // 内置 BGM 三首（点一下即合成缓存，再点取消）
-                listOf("轻快" to com.tripreel.core.domain.bgm.BgmSynth.Mood.Upbeat,
-                    "温情" to com.tripreel.core.domain.bgm.BgmSynth.Mood.Warm,
-                    "大气" to com.tripreel.core.domain.bgm.BgmSynth.Mood.Epic).forEach { (name, mood) ->
-                    FilterChip(
-                        selected = bgmMood == mood,
-                        enabled = !bgmBusy,
-                        onClick = { pickBgmMood(mood) },
-                        label = { Text(if (bgmBusy && bgmMood == mood) "生成中…" else "🎵$name") },
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
-                OutlinedButton(onClick = { bgmPicker.launch(arrayOf("audio/*")) }) {
-                    Text(bgmUri?.let { "🎵 BGM 已选" } ?: "选 BGM")
-                }
-                if (hevcAvailable) {
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(
-                        selected = hevc,
-                        onClick = { hevc = !hevc },
-                        label = { Text("省空间 H.265") },
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                FilterChip(
-                    selected = narrate,
-                    onClick = { narrate = !narrate },
-                    label = { Text("旁白读字幕") },
-                )
-            }
-            if (bgmUri != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("BGM 音量", style = MaterialTheme.typography.bodySmall)
-                    Slider(
-                        value = bgmVolume,
-                        onValueChange = { bgmVolume = it },
-                        valueRange = 0f..1f,
-                        modifier = Modifier.weight(1f).padding(start = 8.dp),
-                    )
-                    Text("${(bgmVolume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            // 导出期间卸载预览 MapView（onDispose 会 onDestroy）：避免预览+导出双 GL 上下文抢 GPU
-            if (progress == null) {
-                FilmPreview(
-                    timeline = timeline,
-                    prepared = prepared!!,
-                    container = container,
-                    portrait = portrait,
-                    playing = playing,
-                    tMs = tMs,
-                    onTick = { tMs = it },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-            } else {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("导出中，逐帧渲染…", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Slider(
-                value = tMs.toFloat(),
-                onValueChange = { tMs = it.toLong(); playing = false },
-                valueRange = 0f..timeline.totalMs.toFloat(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { playing = !playing }) { Text(if (playing) "暂停" else "预览") }
-                Spacer(Modifier.width(12.dp))
-                val w = if (portrait) 1080 else 1920
-                val h = if (portrait) 1920 else 1080
-                Button(
-                    enabled = progress == null,
-                    onClick = {
-                        exported = null; error = null; gallerySaved = false
-                        playing = false  // 停掉预览 tick，导出期间不抢渲染线程与主线程
-                        // 逐帧渲染依赖屏幕刷新节拍：息屏会冻结 Choreographer 导致成片卡帧，导出期间保持常亮
-                        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        exportJob = scope.launch {
-                            try {
-                                val engine = FilmEngine(activity)
-                                engine.export(
-                                    FilmEngine.ExportParams(
-                                        trip = agg!!.trip,
-                                        timeline = timeline,
-                                        mediaUris = prepared!!.mediaUris,
-                                        dayPillBySceneKey = prepared!!.dayPillBySceneKey,
-                                        width = w, height = h, fps = 30,
-                                        bgmUri = bgmUri,
-                                        bgmVolume = bgmVolume,
-                                        hevc = hevc && hevcAvailable,
-                                        narrate = narrate,
-                                    ),
-                                ) { p -> progress = p }
-                                    .onSuccess { f ->
-                                        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            com.tripreel.app.film.saveFilmToGallery(activity, f)
-                                        }
-                                        gallerySaved = saved
-                                        exported = f
-                                    }
-                                    .onFailure { e ->
-                                        error = if (e is CancellationException) "已取消（半成品不完整，勿使用）"
-                                        else e.message ?: "导出失败"
-                                    }
-                            } finally {
-                                activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                progress = null
-                                exportJob = null
-                            }
-                        }
-                    },
-                ) { Text(if (progress == null) "导出 ${w}x$h" else "导出中 ${(progress!! * 100).toInt()}%") }
-                if (progress != null) {
-                    Spacer(Modifier.width(10.dp))
-                    CircularProgressIndicator(Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = { exportJob?.cancel() }) { Text("取消") }
-                }
-            }
-            error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
-            }
-            exported?.let { f ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    Text(
-                        if (gallerySaved) "已导出 ${f.name}（已存入相册 Movies/tripreel）"
-                        else "已导出 ${f.name}（相册保存失败，可用分享转存）",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Button(onClick = {
-                        val uri = androidx.core.content.FileProvider.getUriForFile(
-                            activity, "${activity.packageName}.fileprovider", f,
-                        )
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "video/mp4"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        // 直达微信「发送视频给好友」页；未装微信/组件变更时回落系统分享面板
-                        send.component = android.content.ComponentName(
-                            "com.tencent.mm", "com.tencent.mm.ui.tools.ShareVideoUI",
-                        )
-                        runCatching { activity.startActivity(send) }.onFailure {
-                            activity.startActivity(Intent.createChooser(send, "分享旅行影片"))
-                        }
-                    }) { Text("分享到微信") }
-                    Spacer(Modifier.width(6.dp))
-                    androidx.compose.material3.TextButton(onClick = {
-                        val uri = androidx.core.content.FileProvider.getUriForFile(
-                            activity, "${activity.packageName}.fileprovider", f,
-                        )
-                        activity.startActivity(
-                            Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "video/mp4"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                },
-                                "分享旅行影片",
-                            ),
-                        )
-                    }) { Text("更多") }
-                }
-            }
+        val a = agg
+        if (a == null || prepared == null) {
             Text(
-                "导出为实时逐帧编码：请勿切到其它应用，进度到 100% 后文件才完整。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
+                if (a == null) "加载中…" else "还不能成片：至少需要一个已定位的地点。去「行前」给地点定位，再到「回忆」挂照片。",
+                modifier = Modifier.padding(pad).padding(24.dp),
             )
+            return@Scaffold
         }
+        FilmWorkbench(
+            exportKey = tripId,
+            trip = a.trip,
+            prepared = prepared,
+            options = options,
+            container = container,
+            note = listOfNotNull(
+                "还没有挂照片，会生成纯路线影片".takeIf { prepared.usedMedia == 0 },
+                "${prepared.skippedStops} 个没定位的地点不会出现".takeIf { prepared.skippedStops > 0 },
+                "每站最多放 3 张，另有 ${prepared.skippedMedia} 张没用上".takeIf { prepared.skippedMedia > 0 },
+                "影片偏长，可在「高级」里移出几张照片".takeIf { prepared.timeline.totalMs > 120_000 },
+            ).joinToString("；").ifEmpty { null },
+            onTuning = { showTuning = true },
+            modifier = Modifier.padding(pad),
+        )
     }
 
     // ---- 场景微调面板：移出/放回、站内置首、点文字改字幕 ----
@@ -459,15 +192,12 @@ fun FilmStudioScreen(tripId: String, container: AppContainer, onBack: () -> Unit
                                         media.filter { it.stopId == s.id && it.id !in excludeIds },
                                         stopOrder[s.id],
                                     )
-                                    stopOrder = stopOrder + (s.id to listOf(m.id) + cur.filter { it.id != m.id }.map { it.id })
-                                    saveFilmOrder(cfg, tripId, stopOrder)
-                                    playing = false; tMs = 0
+                                    val ids = listOf(m.id) + cur.filter { it.id != m.id }.map { it.id }
+                                    tune { FilmTuning.withOrder(it, s.id, ids) }
                                 }) { Text("置首") }
                             }
                             TextButton(onClick = {
-                                excludeIds = if (excluded) excludeIds - m.id else excludeIds + m.id
-                                saveFilmExclude(cfg, tripId, excludeIds)
-                                playing = false; tMs = 0
+                                tune { FilmTuning.toggle(it, m.id) }
                             }) { Text(if (excluded) "放回" else "移出") }
                         }
                     }
@@ -504,29 +234,6 @@ fun FilmStudioScreen(tripId: String, container: AppContainer, onBack: () -> Unit
             dismissButton = { TextButton(onClick = { captionTarget = null }) { Text("取消") } },
         )
     }
-}
-
-// ---------- 场景微调持久化（prefs 分隔符编码，非破坏；id 不含 | ; : , 字符） ----------
-
-private fun loadFilmExclude(cfg: android.content.SharedPreferences, tripId: String): Set<String> =
-    cfg.getString("filmExclude.$tripId", null)?.split('|')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
-
-private fun saveFilmExclude(cfg: android.content.SharedPreferences, tripId: String, ids: Set<String>) {
-    cfg.edit().putString("filmExclude.$tripId", ids.joinToString("|")).apply()
-}
-
-private fun loadFilmOrder(cfg: android.content.SharedPreferences, tripId: String): Map<String, List<String>> =
-    cfg.getString("filmOrder.$tripId", null)?.split(';')?.mapNotNull { entry ->
-        val sid = entry.substringBefore(':', "").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val ids = entry.substringAfter(':', "").split(',').filter { it.isNotBlank() }
-        if (ids.isEmpty()) null else sid to ids
-    }?.toMap() ?: emptyMap()
-
-private fun saveFilmOrder(cfg: android.content.SharedPreferences, tripId: String, order: Map<String, List<String>>) {
-    cfg.edit().putString(
-        "filmOrder.$tripId",
-        order.entries.joinToString(";") { (sid, ids) -> "$sid:" + ids.joinToString(",") },
-    ).apply()
 }
 
 /** 与 FilmTimelineFactory 同口径：手动顺序优先，表外按拍摄时间兜底。 */

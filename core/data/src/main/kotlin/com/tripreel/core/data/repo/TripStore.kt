@@ -15,14 +15,14 @@ interface TripStore {
     suspend fun upsertLeg(tripId: String, leg: Leg)
 
     /**
-     * 定向更新若干天（天气回填用）：只写 days，不碰 stops/legs。
+     * 定向回填若干天的天气：只写天气，不碰日期/标题与 stops/legs。
      * 回填期间用户可能正在拖拽编辑，整包 saveAggregate 会把他的改动盖回去。
      * 默认实现回落整包写，让测试假实现不必关心；Room 实现覆盖为真正的定向写。
      */
-    suspend fun updateDays(tripId: String, days: List<Day>) {
+    suspend fun updateDayWeather(tripId: String, days: List<Day>) {
         val agg = loadAggregate(tripId) ?: return
         val byId = days.associateBy { it.id }
-        saveAggregate(agg.copy(days = agg.days.map { byId[it.id] ?: it }))
+        saveAggregate(agg.copy(days = agg.days.map { d -> byId[d.id]?.let { d.copy(weather = it.weather) } ?: d }))
     }
 
     /** 定向更新 trip.meta（气候注意事项等）；同样默认回落整包写，Room 实现只写 trip 一行。 */

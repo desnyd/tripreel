@@ -23,6 +23,7 @@ import com.tripreel.core.data.entity.PackingEntity
 import com.tripreel.core.data.entity.PaymentEntity
 import com.tripreel.core.data.entity.StopEntity
 import com.tripreel.core.data.entity.TripEntity
+import com.tripreel.core.data.entity.TripSettingsEntity
 
 @Database(
     entities = [
@@ -36,9 +37,10 @@ import com.tripreel.core.data.entity.TripEntity
         ExpenseEntity::class,
         PaymentEntity::class,
         AmapCacheEntity::class,
+        TripSettingsEntity::class,
     ],
-    version = 7,
-    exportSchema = false,
+    version = 8,
+    exportSchema = true,
 )
 abstract class TripDatabase : RoomDatabase() {
     abstract fun tripDao(): TripDao
@@ -122,11 +124,88 @@ abstract class TripDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v7→v8 子表加外键级联 + trip_settings 表。SQLite 不能给现有表补外键，只能「建新表→搬数据→换名」。
+         * 只搬行程仍存在的行：以前删行程不清照片引用/清单/台账，那些孤儿行在这里一并清掉。
+         */
+        internal val MIG_7_8 = object : Migration(7, 8) {
+            private val fk = "FOREIGN KEY(`tripId`) REFERENCES `trips`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE"
+
+            private fun rebuild(db: SupportSQLiteDatabase, table: String, columns: String, vararg indexed: String) {
+                val names = columns.split(", ").joinToString(", ") { it.substringBefore(' ') }
+                db.execSQL("CREATE TABLE `${table}_new` ($columns, PRIMARY KEY(`id`), $fk)")
+                db.execSQL("INSERT INTO `${table}_new` ($names) SELECT $names FROM `$table` WHERE `tripId` IN (SELECT `id` FROM `trips`)")
+                db.execSQL("DROP TABLE `$table`")
+                db.execSQL("ALTER TABLE `${table}_new` RENAME TO `$table`")
+                indexed.forEach { db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_$it` ON `$table` (`$it`)") }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                rebuild(
+                    db, "days",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `dayIndex` INTEGER NOT NULL, `date` TEXT, `title` TEXT, " +
+                        "`city` TEXT, `weatherJson` TEXT",
+                    "tripId",
+                )
+                rebuild(
+                    db, "stops",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `dayId` TEXT NOT NULL, `orderIndex` INTEGER NOT NULL, " +
+                        "`name` TEXT NOT NULL, `type` TEXT NOT NULL, `lat` REAL, `lng` REAL, `amapPoiId` TEXT, " +
+                        "`verified` INTEGER NOT NULL, `startMinutes` INTEGER, `endMinutes` INTEGER, `intro` TEXT, " +
+                        "`ticketYuan` REAL, `ticketProvenanceJson` TEXT, `notes` TEXT, `openTime` TEXT",
+                    "dayId", "tripId",
+                )
+                db.execSQL("ALTER TABLE `stops` ADD COLUMN `matchedName` TEXT") // 高德命中名：区分「匹配/疑似」
+                rebuild(
+                    db, "legs",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `fromStopId` TEXT NOT NULL, `toStopId` TEXT NOT NULL, " +
+                        "`mode` TEXT NOT NULL, `plannedSource` TEXT, `plannedPointsJson` TEXT, `plannedKm` REAL, " +
+                        "`plannedMin` REAL, `plannedProvenanceJson` TEXT, `actualSource` TEXT, `actualPointsJson` TEXT, " +
+                        "`actualKm` REAL, `actualMin` REAL, `note` TEXT",
+                    "tripId", "fromStopId",
+                )
+                rebuild(
+                    db, "media",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `uri` TEXT NOT NULL, `kind` TEXT NOT NULL, `stopId` TEXT, " +
+                        "`takenAt` INTEGER, `exifLat` REAL, `exifLng` REAL, `matchMethod` TEXT NOT NULL, `durationMs` INTEGER, " +
+                        "`aiCaption` TEXT",
+                    "tripId", "stopId",
+                )
+                rebuild(
+                    db, "packing",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `group` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`checked` INTEGER NOT NULL",
+                    "tripId",
+                )
+                rebuild(
+                    db, "expenses",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `category` TEXT NOT NULL, `amountCents` INTEGER NOT NULL, " +
+                        "`payer` TEXT NOT NULL, `note` TEXT NOT NULL, `date` TEXT NOT NULL, `stopId` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `splitMode` TEXT NOT NULL DEFAULT 'EQUAL', " +
+                        "`participantNames` TEXT NOT NULL DEFAULT '', `sharesText` TEXT NOT NULL DEFAULT '', " +
+                        "`currency` TEXT NOT NULL DEFAULT 'CNY', `rateToCny` REAL NOT NULL DEFAULT 1.0",
+                    "tripId",
+                )
+                rebuild(
+                    db, "payments",
+                    "`id` TEXT NOT NULL, `tripId` TEXT NOT NULL, `fromName` TEXT NOT NULL, `toName` TEXT NOT NULL, " +
+                        "`amountCents` INTEGER NOT NULL, `date` TEXT NOT NULL, `note` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL",
+                    "tripId",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `trip_settings` (" +
+                        "`tripId` TEXT NOT NULL, `companions` TEXT NOT NULL, `budgetCents` INTEGER NOT NULL, " +
+                        "`filmExclude` TEXT NOT NULL, `filmOrder` TEXT NOT NULL, PRIMARY KEY(`tripId`), $fk)",
+                )
+            }
+        }
+
         fun get(context: Context): TripDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, TripDatabase::class.java, "tripreel.db")
-                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6, MIG_6_7)
-                    .fallbackToDestructiveMigration() // 仅兜底其它未声明的旧版本路径
+                    .addMigrations(MIG_1_2, MIG_2_3, MIG_3_4, MIG_4_5, MIG_5_6, MIG_6_7, MIG_7_8)
+                    // 不设 destructive 兜底：漏写迁移宁可启动报错，也不能静默清空用户的行程
                     .build()
                     .also { instance = it }
             }

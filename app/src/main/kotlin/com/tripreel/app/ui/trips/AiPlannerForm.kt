@@ -44,7 +44,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +62,7 @@ import com.tripreel.core.ai.brief.BriefDiff
 import com.tripreel.core.ai.brief.BriefRules
 import com.tripreel.core.ai.brief.CityVisit
 import com.tripreel.core.ai.brief.TripBrief
+import com.tripreel.core.ai.brief.TripBriefJson
 import com.tripreel.core.ai.brief.reviseBrief
 import com.tripreel.core.model.PaceMode
 import kotlinx.coroutines.CancellationException
@@ -77,6 +82,13 @@ private val EXAMPLES = listOf(
 /** 折进「更多设置」的字段：AI 改到它们时自动展开，别让用户错过变化。 */
 private val LOW_FREQUENCY_FIELDS = setOf("节奏", "美食", "自驾", "偏好", "不想去")
 
+// 需求聊到一半去设置填 Key，或 App 被系统回收，回来都接着聊
+private val BriefSaver = Saver<TripBrief, String>(save = { TripBriefJson.encode(it) }, restore = { TripBriefJson.decode(it) })
+private val ChatSaver = listSaver<SnapshotStateList<ChatMsg>, String>(
+    save = { list -> list.map { (if (it.fromUser) "u" else "a") + it.text } },
+    restore = { saved -> mutableStateListOf<ChatMsg>().apply { addAll(saved.map { ChatMsg(it[0] == 'u', it.substring(1)) }) } },
+)
+
 /**
  * AI 规划：一句话 → 需求确认卡 → 对话/直接修改 → 用户确认 → 才后台生成行程。
  *
@@ -95,11 +107,11 @@ fun AiPlannerForm(
     initialInput: String? = null,
 ) {
     val scope = rememberCoroutineScope()
-    var brief by remember { mutableStateOf(TripBrief()) }
-    val chat = remember { mutableStateListOf<ChatMsg>() }
+    var brief by rememberSaveable(stateSaver = BriefSaver) { mutableStateOf(TripBrief()) }
+    val chat = rememberSaveable(saver = ChatSaver) { mutableStateListOf<ChatMsg>() }
     var warnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var changed by remember { mutableStateOf<List<String>>(emptyList()) }
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     var thinking by remember { mutableStateOf(false) }
     var formOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }

@@ -139,4 +139,26 @@ class AmapParseTest {
         assertTrue(parsePolyline("").isEmpty())
         assertTrue(parsePolyline("bad;1,2;3").size == 1)
     }
+
+    /** 起一个本地 HTTP 桩不值当：拦截器直接给响应，数请求次数。 */
+    private fun callsWhen(infocode: String): Int {
+        var calls = 0
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(okhttp3.ResponseBody.create(null, """{"status":"0","info":"X","infocode":"$infocode"}""")).build()
+        }.build()
+        kotlinx.coroutines.test.runTest {
+            runCatching { OkHttpAMapClient(keyProvider = { "k" }, http = http).searchPlace("西湖") }
+        }
+        return calls
+    }
+
+    @Test
+    fun `日配额用尽立刻报错，瞬时限流才重试`() {
+        assertEquals(1, callsWhen("10003"))
+        assertEquals(1, callsWhen("10044"))
+        assertEquals(3, callsWhen("10021"))
+        assertEquals(3, callsWhen("10004"))
+    }
 }

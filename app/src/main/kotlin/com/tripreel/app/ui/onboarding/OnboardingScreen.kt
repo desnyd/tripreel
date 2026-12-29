@@ -121,7 +121,7 @@ fun OnboardingScreen(finish: (trySample: Boolean) -> Unit) {
                     },
                     shape = RoundedCornerShape(16.dp),
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = androidx.compose.ui.graphics.Color(0xFFE4572E),
+                        containerColor = TripReel.HeroGradient.last(),
                         contentColor = androidx.compose.ui.graphics.Color.White,
                     ),
                 ) {

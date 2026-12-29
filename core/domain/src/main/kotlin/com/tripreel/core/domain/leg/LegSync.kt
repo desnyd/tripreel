@@ -48,6 +48,11 @@ object LegSync {
         }
     }
 
+    /** 这些站换了位置：两侧的规划路线是按旧坐标算的，作废待重测；实拍轨迹是真走过的路，保留。 */
+    fun relocated(legs: List<Leg>, stopIds: Set<String>): List<Leg> = legs.map {
+        if (it.planned != null && (it.fromStopId in stopIds || it.toStopId in stopIds)) it.copy(planned = null, note = "位置已改，待核对") else it
+    }
+
     /**
      * 新路段的默认交通方式：远到不可能开车的默认高铁/飞机，其余自驾。
      * 只是起点——用户点路段可随时切换；缺坐标时无从判断，回落自驾。

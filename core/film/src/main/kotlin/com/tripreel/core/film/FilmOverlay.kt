@@ -19,6 +19,7 @@ object FilmOverlay {
 
     val PAPER: Int = Color.parseColor("#F6F1E4")
     val INK: Int = Color.parseColor("#26211A")
+    private const val MAP_CREDIT = "地图数据 © 高德地图"
     val ACCENT: Int = Color.parseColor("#E4572E")
 
     /** 每帧由上层（导出器/预览）从 Timeline + 地图投影解析出来的绘制指令。 */
@@ -90,6 +91,22 @@ object FilmOverlay {
         if (frame.caption != null || frame.captionSub != null) {
             drawBottomCaption(canvas, w, h, frame.caption, frame.captionSub, unit)
         }
+        drawMapCredit(canvas, w, h, unit)
+    }
+
+    /** 底图来源署名：每帧都有地图，预览和导出同一处画，不能只在某些场景出现。 */
+    private fun drawMapCredit(canvas: Canvas, w: Int, h: Int, unit: Float) {
+        textPaint.typeface = Typeface.DEFAULT
+        textPaint.textSize = 20f * unit
+        textPaint.textAlign = Paint.Align.RIGHT
+        strokePaint.strokeWidth = 3f * unit
+        matchStroke()
+        val x = w - 24f * unit
+        val y = h - 24f * unit
+        canvas.drawText(MAP_CREDIT, x, y, strokePaint)
+        textPaint.color = PAPER
+        canvas.drawText(MAP_CREDIT, x, y, textPaint)
+        textPaint.textAlign = Paint.Align.LEFT
     }
 
     private fun statusBarInset(unit: Float): Float = 24f * unit
@@ -162,7 +179,8 @@ object FilmOverlay {
             strokePaint.strokeWidth = 8f * unit
             val line = fitLine(it, textPaint, w * 0.88f)
             drawTextFitted(canvas, line, w / 2f, baseY, w * 0.88f)
-            // 描边防压缩：先粗描边再填色
+            // 描边防压缩：先粗描边再填色（描边画笔的字号/字体/对齐必须和填色一致，否则描的是另一行小字）
+            matchStroke()
             canvas.drawText(line, w / 2f, baseY, strokePaint)
             textPaint.color = PAPER
             canvas.drawText(line, w / 2f, baseY, textPaint)
@@ -171,13 +189,21 @@ object FilmOverlay {
             textPaint.typeface = serif
             textPaint.textSize = 30f * unit
             textPaint.textAlign = Paint.Align.CENTER
+            strokePaint.strokeWidth = 6f * unit
             val line = fitLine(it, textPaint, w * 0.88f)
+            matchStroke()
             canvas.drawText(line, w / 2f, baseY + 52f * unit, strokePaint)
             textPaint.color = PAPER
             canvas.drawText(line, w / 2f, baseY + 52f * unit, textPaint)
             textPaint.textAlign = Paint.Align.LEFT
         }
         textPaint.textAlign = Paint.Align.LEFT
+    }
+
+    private fun matchStroke() {
+        strokePaint.typeface = textPaint.typeface
+        strokePaint.textSize = textPaint.textSize
+        strokePaint.textAlign = textPaint.textAlign
     }
 
     /** 过长截断加省略号。 */
