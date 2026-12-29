@@ -217,6 +217,28 @@ fun sanitizeToJson(raw: String): String = extractJson(raw)
 
 internal fun extractJson(raw: String): String {
     val noFence = RAW_FENCE.replace(raw.trim(), "").trim()
+    // 先做「带字符串状态的括号配平」找真正可解析的 JSON 值，修两个老问题：
+    // ① 以 { 开头但尾部有「以上是结果…」之类废话，旧逻辑整段原样返回 → 解析必败；
+    // ② 前置废话里出现 [1] 这类括号，旧逻辑从最早的括号起截 → 起点错。
+    // 废话里的 [1] 本身也是合法 JSON，所以收集若干「互不嵌套」的合法候选，取最长的那个。
+    var from = 0
+    var best: String? = null
+    for (attempt in 0 until MAX_JSON_CANDIDATES) {
+        val start = noFence.indexOfAny(charArrayOf('{', '['), from)
+        if (start < 0) break
+        val end = balancedEnd(noFence, start)
+        if (end > start) {
+            val cand = noFence.substring(start, end + 1)
+            if (runCatching { Json.parseToJsonElement(cand) }.isSuccess) {
+                if (best == null || cand.length > best.length) best = cand
+                from = end + 1 // 候选内部的括号不再当起点（嵌套值只是它的一部分）
+                continue
+            }
+        }
+        from = start + 1
+    }
+    if (best != null) return best
+    // 兜底（输出被截断/本身非法）：保持旧行为，让上层的解析抛出准确的错误位置
     if (noFence.startsWith("{") || noFence.startsWith("[")) return noFence
     val objStart = noFence.indexOf('{')
     val arrStart = noFence.indexOf('[')
@@ -230,6 +252,29 @@ internal fun extractJson(raw: String): String {
     val close = if (open == '{') '}' else ']'
     val end = noFence.lastIndexOf(close)
     return if (end > start) noFence.substring(start, end + 1) else noFence
+}
+
+private const val MAX_JSON_CANDIDATES = 8
+
+/** 从 [start]（必为 { 或 [）起配平括号：跳过字符串内的括号与转义；不配平返回 -1。 */
+private fun balancedEnd(s: String, start: Int): Int {
+    var depth = 0
+    var inString = false
+    var i = start
+    while (i < s.length) {
+        val c = s[i]
+        if (inString) {
+            if (c == '\\') i++ else if (c == '"') inString = false
+        } else {
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> depth++
+                '}', ']' -> { depth--; if (depth == 0) return i }
+            }
+        }
+        i++
+    }
+    return -1
 }
 
 private val RAW_FENCE = Regex("^```(?:json)?\\s*|\\s*```$", RegexOption.MULTILINE)

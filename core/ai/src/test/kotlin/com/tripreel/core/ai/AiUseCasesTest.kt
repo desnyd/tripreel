@@ -1,5 +1,6 @@
 package com.tripreel.core.ai
 
+import com.tripreel.core.ai.draft.ClimateQuery
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -7,10 +8,16 @@ import kotlin.test.assertFailsWith
 
 class AiUseCasesTest {
 
-    private class FakeLlm(private val reply: String, var seenSystem: String = "", var seenImages: List<String> = emptyList()) : LlmProvider {
+    private class FakeLlm(
+        private val reply: String,
+        var seenSystem: String = "",
+        var seenImages: List<String> = emptyList(),
+        var seenUser: String = "",
+    ) : LlmProvider {
         override val id = "fake"
         override suspend fun completeJson(system: String, user: String, imageBlocks: List<String>, maxTokens: Int, temperature: Double, onEvent: (String) -> Unit): String {
             seenSystem = system
+            seenUser = user
             seenImages = imageBlocks
             return reply
         }
@@ -24,6 +31,27 @@ class AiUseCasesTest {
         assertEquals("大理古城", draft.pois[0].name)
         assertEquals(90, draft.pois[0].suggestMinutes)
         assertEquals(3, draft.suggestedDays)
+    }
+
+    @Test
+    fun 气候参考解析且无把握字段为null() = runTest {
+        val llm = FakeLlm(
+            "```json\n{\"days\":[{\"city\":\"哈尔滨\",\"date\":\"2027-01-10\",\"text\":\"晴\",\"low\":-24,\"high\":-13}," +
+                "{\"city\":\"哈尔滨\",\"date\":\"2027-01-11\",\"text\":\"小雪\"}],\"notes\":[\"极寒，手机电池掉电快\"]}",
+        )
+        val d = generateClimate(llm, listOf(ClimateQuery("哈尔滨", "2027-01-10"), ClimateQuery("哈尔滨", "2027-01-11")))
+        assertEquals(2, d.days.size)
+        assertEquals(-24, d.days[0].low)
+        assertEquals(null, d.days[1].high) // 没把握就是 null，不能被补成 0
+        assertEquals(1, d.notes.size)
+        assertEquals("哈尔滨｜2027-01-10\n哈尔滨｜2027-01-11", llm.seenUser)
+    }
+
+    @Test
+    fun 气候参考空查询直接拒绝不烧token() = runTest {
+        val llm = FakeLlm("{}")
+        assertFailsWith<IllegalArgumentException> { generateClimate(llm, emptyList()) }
+        assertEquals("", llm.seenUser)
     }
 
     @Test

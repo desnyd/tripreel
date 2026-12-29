@@ -1,5 +1,6 @@
 package com.tripreel.core.ai.prompt
 
+import com.tripreel.core.ai.brief.CityVisit
 import com.tripreel.core.model.PaceMode
 
 /**
@@ -29,6 +30,7 @@ object ItineraryPrompts {
         foodie: Boolean,
         selfDriving: Boolean,
         avoid: List<String>,
+        scope: RouteScope? = null,
     ): String = buildString {
         append("你是资深中文旅行规划师。只输出纯JSON，不输出任何其他文字、不用markdown代码围栏。\n")
         append("字符串值内禁止使用ASCII双引号，需要引用时用「」。\n")
@@ -49,6 +51,20 @@ object ItineraryPrompts {
             append("用户明确不想去：${avoid.joinToString("、")}。规划路线时绕开它们；")
             append("如果绕开会显著增加里程，在tips里给出「绕行 vs 直过」两个距离数字让用户选。\n")
         }
+        if (scope != null && scope.needsRules()) {
+            append("路线范围规则（用户已确认，必须遵守）：\n")
+            append("A. 只在「游览城市」里安排景点，按给定顺序游览；每天day.city填当天主要所在（过夜）城市；\n")
+            append("B. 用户指定了天数的城市严格按其天数，未指定的按景点密度合理分配，所有天数相加=总天数，不多不少；\n")
+            append("C. 换城市当天，把城际交通放在当天最前面，并在该天填arrive_from_prev（mode取highspeed/flight/car/bus/train；")
+            append("350公里以上优先highspeed，1500公里以上用flight）；不换城市的天arrive_from_prev=null；\n")
+            append("D. 景点所在城市与当天day.city不同（如沿途顺路景点）时才填该景点的city，否则city=null；\n")
+            if (!scope.originHasStops) append("E. 起点「${scope.origin}」只是出发点，绝不在起点城市安排任何景点、餐馆或住宿；\n")
+            if (!scope.destinationHasStops) {
+                append("F. 终点「${scope.destination}」只是到达/返程点，绝不在终点城市安排景点；")
+                append("最后一个景点之后只需交通回终点，origin_travel.from_last写这段交通；\n")
+            }
+            if (scope.alongRoute) append("G. 沿途顺路景点：相邻城市之间的路上，挑绕行不超过30分钟的景点放进交通当天，并在tips里说明为什么顺路；\n")
+        }
         append("铁律：\n")
         append("1. 第一天第一个景点的start_time不得早于origin_travel.to_first.arrive；")
         append("2. 最后一天origin_travel.from_last.arrive不得晚于19:30（据此倒推最后一个景点结束时间）；")
@@ -57,10 +73,11 @@ object ItineraryPrompts {
         append("5. annual_pass只有高度确信才填true/false，否则一律null，绝不猜测；")
         append("6. 所有distance_km与minutes给出你的最佳估计，系统会用地图API实测覆盖，但量级不能离谱；")
         append("7. 时间全部用HH:MM 24小时制；day从1开始连续编号；")
-        append("8. 住宿accommodation每天一条，写区域和类型即可，不编造具体酒店名。\n")
+        append("8. 住宿accommodation每天一条，写区域和类型即可，不编造具体酒店名；")
+        append("9. tips写3-6条与本行程强相关的注意事项（预约/限流/季节/路况/高反/证件等），不写空话；title写行程标题如「上海→苏州·3日」。\n")
         append("输出JSON结构：\n")
         append(
-            """{"destination":"","days":[{"day":1,"title":"","attractions":[{"id":"d1a1","name":"","start_time":"09:00","end_time":"11:00","intro":"","highlights_route":"","ticket":{"adult":0,"child":null},"annual_pass":null,"parking":null,"transit":"","travel_to_next":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"bus"}}],"lunch":"","lunch_options":[],"dinner":"","dinner_options":[],"accommodation":{"area":"","type":""}}],"origin_travel":{"to_first":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"highspeed"},"from_last":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"highspeed"}},"tips":[]}""",
+            """{"title":"","destination":"","days":[{"day":1,"city":"","arrive_from_prev":null,"title":"","attractions":[{"id":"d1a1","name":"","city":null,"start_time":"09:00","end_time":"11:00","intro":"","highlights_route":"","ticket":{"adult":0,"child":null},"annual_pass":null,"parking":null,"transit":"","travel_to_next":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"bus"}}],"lunch":"","lunch_options":[],"dinner":"","dinner_options":[],"accommodation":{"area":"","type":""}}],"origin_travel":{"to_first":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"highspeed"},"from_last":{"name":"","distance_km":0,"minutes":0,"depart":"","arrive":"","mode":"highspeed"}},"tips":[]}""",
         )
         append("\nattractions[].id规则：d{天数}a{序号}，如d1a1、d2a3。")
     }
@@ -72,10 +89,35 @@ object ItineraryPrompts {
         startDate: String,
         travelers: String,
         extraPrefs: String?,
+        scope: RouteScope? = null,
     ): String = buildString {
         append("出发地：$origin\n目的地：$destination\n天数：${days}天\n出发日期：$startDate\n同行人：$travelers\n")
+        if (scope != null && scope.needsRules()) {
+            append("游览城市（按此顺序）：")
+            append(scope.visits.joinToString(" → ") { v -> v.name + (v.days?.let { "（${it}天）" } ?: "") })
+            append('\n')
+            append("起点是否安排景点：${if (scope.originHasStops) "是" else "否（仅出发）"}；")
+            append("终点是否安排景点：${if (scope.destinationHasStops) "是" else "否（仅到达/返程）"}\n")
+        }
         if (!extraPrefs.isNullOrBlank()) append("额外偏好：$extraPrefs\n")
         append("请按系统规则输出完整行程JSON。")
+    }
+
+    /**
+     * 用户确认过的路线范围（来自需求简报）。
+     * 简单单城行程（起点仅出发、终点安排景点、无途经、无沿途、没指定城市天数）不触发多城市规则——
+     * 保持旧提示词原样，不白花 token，也不改变既有行为。
+     */
+    data class RouteScope(
+        val origin: String,
+        val destination: String,
+        val visits: List<CityVisit>,
+        val originHasStops: Boolean,
+        val destinationHasStops: Boolean,
+        val alongRoute: Boolean,
+    ) {
+        fun needsRules(): Boolean =
+            visits.size > 1 || originHasStops || !destinationHasStops || alongRoute || visits.any { it.days != null }
     }
 
     // ---------- 抄作业导入 ----------
@@ -87,6 +129,20 @@ object ItineraryPrompts {
             """结构：{"pois":[{"name":"","city":"","why":"","suggest_minutes":120,"category":"attraction|restaurant|hotel"}],"suggested_days":2,"summary":""}\n""" +
             "规则：name用景点/餐馆的通用正式名（便于地图搜索），why一句话说明为什么值得去；" +
             "无法确定city填null；不要补充原文没有的地点；广告词、无关感慨忽略。"
+
+    // ---------- 气候参考（超出高德预报窗口的日期） ----------
+
+    /**
+     * 只要「典型气候」，不是预报——UI 会明确标「气候参考」。
+     * 没把握的温度填 null：穿衣建议规则对缺失友好，宁缺勿编。
+     */
+    const val CLIMATE_SYSTEM: String =
+        "你是气候知识助手。输入是若干行「城市｜日期」。对每一行给出该地该日期前后多年的典型天气，" +
+            "这是气候常态而不是天气预报。只输出纯JSON。\n" +
+            """结构：{"days":[{"city":"","date":"YYYY-MM-DD","text":"","low":8,"high":16}],"notes":[""]}""" + "\n" +
+            "规则：每个输入行输出一条，city/date原样照抄；text用最常见的天气短语（晴/多云/阴/小雨/中雨/雷阵雨/小雪/雾…）；" +
+            "low=典型日最低温、high=典型日最高温，整数摄氏度；没把握就填null，不要编造；" +
+            "notes至多4条，只写与这些地点和季节强相关的注意事项（雨季/台风/高温/严寒/高原反应/雾雪封路/景区季节性关闭等），不写空话。"
 
     // ---------- 打包清单 ----------
 

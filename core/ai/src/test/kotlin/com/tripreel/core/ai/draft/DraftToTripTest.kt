@@ -101,6 +101,85 @@ class DraftToTripTest {
         assertEquals(TransportMode.Other, mapTravelMode("直升机"))
     }
 
+    // ---- 多城市 ----
+
+    private val multiCity = """
+    {"title":"上海→苏州→杭州·4日","destination":"杭州","days":[
+      {"day":1,"city":"苏州","title":"园林","attractions":[
+        {"id":"d1a1","name":"拙政园","start_time":"10:00","end_time":"12:00","intro":"","travel_to_next":null},
+        {"id":"d1a2","name":"某沿途古镇","city":"昆山","start_time":"13:00","end_time":"15:00","intro":"","travel_to_next":null}
+      ],"accommodation":{"area":"观前街","type":"酒店"}},
+      {"day":2,"city":"杭州","title":"西湖",
+       "arrive_from_prev":{"name":"杭州","distance_km":160,"minutes":50,"depart":"08:00","arrive":"08:50","mode":"highspeed"},
+       "attractions":[{"id":"d2a1","name":"西湖","start_time":"09:30","end_time":"12:00","intro":"","travel_to_next":null}]}
+    ],
+    "origin_travel":{"to_first":{"name":"拙政园","distance_km":100,"minutes":30,"depart":"08:00","arrive":"08:30","mode":"highspeed"},"from_last":null},
+    "tips":["拙政园需提前预约","拙政园需提前预约"]}
+    """.trimIndent()
+
+    @Test
+    fun `multi city - day city drives poi search and day label`() = runTest {
+        val draft = json.decodeFromString(ItineraryDraft.serializer(), multiCity)
+        val seen = mutableListOf<Pair<String, String?>>()
+        val r = convertDraft(draft, "t1", PoiResolver { q, c -> seen += q to c; ResolvedPoi("p", q, LatLng(31.0, 120.0), c) })
+        assertEquals("苏州", r.tripSkeleton.days[0].city)
+        assertEquals("杭州", r.tripSkeleton.days[1].city)
+        assertTrue("拙政园" to "苏州" in seen)       // 按当天城市检索
+        assertTrue("某沿途古镇" to "昆山" in seen)    // 沿途景点用自己的城市，不被当天城市带偏
+        assertTrue("西湖" to "杭州" in seen)
+        assertTrue(seen.any { it.first == "苏州观前街" }) // 住宿用当天城市拼接，不是 destination
+        assertEquals("上海→苏州→杭州·4日", r.tripSkeleton.name)
+    }
+
+    @Test
+    fun `multi city - inter city day gives the cross day leg rail mode and tips carry origin travel`() = runTest {
+        val draft = json.decodeFromString(ItineraryDraft.serializer(), multiCity)
+        val r = convertDraft(draft, "t1", PoiResolver { q, _ -> ResolvedPoi("p", q, LatLng(31.0, 120.0), null) })
+        val cross = r.tripSkeleton.legs.first { it.id.contains("cross") }
+        assertEquals(TransportMode.HighspeedRail, cross.mode)
+        assertTrue("AI 里程只是备注，仍待实测", cross.note!!.contains("城际") && cross.note!!.contains("待实测"))
+        assertNull(cross.planned)
+        val tips = r.tripSkeleton.tips
+        assertTrue(tips.first().startsWith("去程"))
+        assertTrue(tips.first().contains("AI估算"))
+        assertEquals("重复 tips 要去重", 1, tips.count { it.contains("预约") })
+    }
+
+    @Test
+    fun `unknown inter city mode falls back to car`() = runTest {
+        val odd = multiCity.replace(
+            "\"depart\":\"08:00\",\"arrive\":\"08:50\",\"mode\":\"highspeed\"", "\"depart\":\"08:00\",\"arrive\":\"08:50\",\"mode\":\"直升机\"",
+        )
+        val draft = json.decodeFromString(ItineraryDraft.serializer(), odd)
+        val r = convertDraft(draft, "t1", PoiResolver { q, _ -> ResolvedPoi("p", q, LatLng(31.0, 120.0), null) })
+        assertEquals(TransportMode.Car, r.tripSkeleton.legs.first { it.id.contains("cross") }.mode)
+    }
+
+    @Test
+    fun `old single city draft still works with the new fields absent`() = runTest {
+        val draft = json.decodeFromString(ItineraryDraft.serializer(), fixture)
+        val r = convertDraft(draft, "t1", PoiResolver { q, c -> ResolvedPoi("p", q, LatLng(26.9, 100.2), c) })
+        assertEquals("丽江", r.tripSkeleton.name)
+        assertEquals("丽江", r.tripSkeleton.days[1].city)
+        assertEquals(listOf("高原注意防晒"), r.tripSkeleton.tips)
+    }
+
+    @Test
+    fun `toTrip keeps confirmed destination and merges meta with skeleton tips`() = runTest {
+        val draft = json.decodeFromString(ItineraryDraft.serializer(), multiCity)
+        val sk = convertDraft(draft, "t1", PoiResolver { q, _ -> ResolvedPoi("p", q, LatLng(31.0, 120.0), null) }).tripSkeleton
+        val trip = sk.toTrip(
+            "t1", "上海", null, com.tripreel.core.model.PaceMode.Normal, 2,
+            destination = "杭州", meta = com.tripreel.core.model.TripMeta(waypoints = listOf("苏州"), alongRoute = true),
+        )
+        assertEquals("杭州", trip.destination) // 终点来自用户确认，不是模型起的标题
+        assertEquals(listOf("苏州"), trip.meta.waypoints)
+        assertTrue(trip.meta.alongRoute)
+        assertEquals(sk.tips, trip.meta.tips)
+        // 旧调用方式（不传 destination/meta）行为不变
+        assertEquals(sk.name, sk.toTrip("t1", null, null, com.tripreel.core.model.PaceMode.Normal, 1).destination)
+    }
+
     @Test
     fun `meal slots appended as unverified stops`() = runTest {
         val draft = json.decodeFromString(ItineraryDraft.serializer(), fixture)

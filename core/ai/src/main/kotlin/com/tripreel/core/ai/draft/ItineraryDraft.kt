@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class ItineraryDraft(
+    /** 行程标题，如「上海→苏州·3日」；空则回落 destination。 */
+    @SerialName("title") val title: String = "",
     @SerialName("destination") val destination: String = "",
     @SerialName("days") val days: List<DraftDay> = emptyList(),
     @SerialName("origin_travel") val originTravel: OriginTravel? = null,
@@ -18,6 +20,10 @@ data class ItineraryDraft(
 @Serializable
 data class DraftDay(
     @SerialName("day") val day: Int = 0,
+    /** 当天主要所在（过夜）城市；多城市行程必填，空则回落 destination。 */
+    @SerialName("city") val city: String = "",
+    /** 换城当天：从上一天所在城市到本天首站的城际交通，其交通方式决定跨天路段的载具。 */
+    @SerialName("arrive_from_prev") val arriveFromPrev: DraftTravel? = null,
     @SerialName("title") val title: String = "",
     @SerialName("attractions") val attractions: List<DraftAttraction> = emptyList(),
     @SerialName("lunch") val lunch: String = "",
@@ -31,6 +37,8 @@ data class DraftDay(
 data class DraftAttraction(
     @SerialName("id") val id: String = "",
     @SerialName("name") val name: String = "",
+    /** 景点所在城市；仅当与当天城市不同（沿途顺路景点）时才有值，高德 citylimit 据此检索。 */
+    @SerialName("city") val city: String? = null,
     /** "HH:MM"，当日 24h。 */
     @SerialName("start_time") val startTime: String = "",
     @SerialName("end_time") val endTime: String = "",
